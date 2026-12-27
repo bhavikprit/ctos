@@ -1,12 +1,35 @@
 import { Router } from "express";
+import { z } from "zod";
+import { optionalText, positiveNumber, requiredText } from "../lib/fields";
+import { route } from "../lib/http";
 import { prisma } from "../lib/prisma";
+import { atTerminalOf } from "../lib/transferRecords";
+import { CAN_MANAGE } from "../lib/transferRules";
+import { authenticate, AuthRequest, requireRole } from "../middleware/auth";
 
 const router = Router();
 
+router.use(authenticate);
+
+const NAME_AND_CODE = "Enter a name and a code.";
+const Product = z.object({
+  name: requiredText(NAME_AND_CODE),
+  code: requiredText(NAME_AND_CODE),
+  color: z.string().optional(),
+  density: positiveNumber("a density").nullish(),
+  flashPoint: z.number().nullish(),
+  maxTemp: z.number().nullish(),
+  minTemp: z.number().nullish(),
+  vocRegulated: z.boolean().optional(),
+  hazardClass: optionalText,
+});
+const NewProduct = Product.extend({ terminalId: z.string().optional() });
+
 // GET /products — List all products
-router.get("/", async (_req, res) => {
+router.get("/", async (req: AuthRequest, res) => {
   try {
     const products = await prisma.product.findMany({
+      where: atTerminalOf(req.user!),
       include: {
         _count: { select: { tankProducts: true } },
       },
@@ -39,35 +62,33 @@ router.get("/:id", async (req, res) => {
 });
 
 // POST /products — Create product
-router.post("/", async (req, res) => {
-  try {
-    const { name, code, density, flashPoint, hazardClass, color, vocRegulated, maxTemp, minTemp, terminalId } = req.body;
+router.post(
+  "/",
+  requireRole(...CAN_MANAGE),
+  route(async (req, res) => {
+    const { color, terminalId, ...fields } = NewProduct.parse(req.body);
     const product = await prisma.product.create({
-      data: { name, code, density, flashPoint, hazardClass, color: color || "#3B82F6", vocRegulated, maxTemp, minTemp, terminalId },
+      data: { ...fields, color: color || "#3B82F6", terminalId: terminalId ?? req.user!.terminalId! },
     });
     res.status(201).json(product);
-  } catch (error) {
-    console.error("Error creating product:", error);
-    res.status(500).json({ error: "Failed to create product" });
-  }
-});
+  })
+);
 
 // PATCH /products/:id — Update product
-router.patch("/:id", async (req, res) => {
-  try {
+router.patch(
+  "/:id",
+  requireRole(...CAN_MANAGE),
+  route(async (req, res) => {
     const product = await prisma.product.update({
       where: { id: req.params.id },
-      data: req.body,
+      data: Product.partial().parse(req.body),
     });
     res.json(product);
-  } catch (error) {
-    console.error("Error updating product:", error);
-    res.status(500).json({ error: "Failed to update product" });
-  }
-});
+  })
+);
 
 // DELETE /products/:id — Delete product
-router.delete("/:id", async (req, res) => {
+router.delete("/:id", requireRole(...CAN_MANAGE), async (req, res) => {
   try {
     await prisma.product.delete({ where: { id: req.params.id } });
     res.status(204).send();

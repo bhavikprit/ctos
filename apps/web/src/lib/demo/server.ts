@@ -14,15 +14,17 @@ import {
   canRecordShipFigure,
   certificateFigures,
   checklistAnswerProblem,
-  closureBlocker,
   eventNote,
   factsFrom,
   isLocked,
   isSigned,
+  moveEvent,
   positiveNumberProblem,
   readingProblem,
+  reasonProblem,
   reconcile,
   rolesForMove,
+  sameTankProblem,
   shoreFigure,
   statusWords,
   tankProblem,
@@ -315,6 +317,24 @@ function applyStatus(data: DemoData, transfer: Transfer, status: TransferStatus)
   if (effects.parcel === "NOMINATED") parcel.allocatedTankId = null;
   const call = data.vesselCalls.find((entry) => entry.id === parcel.vesselCallId);
   if (call && effects.vesselCall) call.status = effects.vesselCall;
+}
+
+/** Moves a transfer to its next status, if the rules allow it, and logs the step. */
+function moveTransfer(data: DemoData, user: User, transfer: Transfer, next: TransferStatus, reason: string | null) {
+  const from = transfer.status;
+  const allowed = VALID_TRANSITIONS[from];
+  refuseIf(
+    !allowed.includes(next) &&
+      `Invalid status transition: ${from} → ${next}. Allowed: ${allowed.join(", ") || "none"}`
+  );
+  requireRole(user, rolesForMove(from, next));
+  refuseIf(reasonProblem(from, next, reason));
+  refuseIf(transitionBlocker(factsOf(data, transfer), next), 409);
+
+  applyStatus(data, transfer, next);
+  const event = moveEvent(from, next, reason);
+  if (event) logEvent(data, transfer.id, event.eventType, user.id, event.notes);
+  return transferSummary(data, transfer);
 }
 
 /** A certificate nobody has signed yet follows the readings it is made from. */
@@ -722,6 +742,7 @@ const ROUTES: Route[] = [
         endTime: null,
         createdAt: now(),
       };
+      refuseIf(sameTankProblem(transfer));
       for (const code of transferTankCodes(transfer)) {
         const tank = data.tanks.find((entry) => entry.code === code);
         if (!tank) throw new ApiError(404, `Tank ${code} not found`);
@@ -750,30 +771,7 @@ const ROUTES: Route[] = [
     roles: CAN_OPERATE,
     answer: ({ data, user, ids, body }) => {
       const transfer = find(data.transfers, ids[0], "Transfer");
-      const from = transfer.status;
-      const next = String(body.status) as TransferStatus;
-      const reason = text(body.reason);
-      const allowed = VALID_TRANSITIONS[from];
-      refuseIf(
-        !allowed.includes(next) &&
-          `Invalid status transition: ${from} → ${next}. Allowed: ${allowed.join(", ") || "none"}`
-      );
-      requireRole(user, rolesForMove(from, next));
-      const resuming = from === "PAUSED" && next === "IN_PROGRESS";
-      refuseIf(resuming && !reason && "Give a reason for resuming the transfer.");
-      refuseIf(transitionBlocker(factsOf(data, transfer), next), 409);
-
-      applyStatus(data, transfer, next);
-      const events: Partial<Record<TransferStatus, [type: string, notes: string | null]>> = {
-        IN_PROGRESS: [resuming ? "TRANSFER_RESUMED" : "TRANSFER_STARTED", reason],
-        PAUSED: ["TRANSFER_PAUSED", reason],
-        COMPLETING: ["TRANSFER_COMPLETED", eventNote.pumpingFinished()],
-        COMPLETED: ["TRANSFER_COMPLETED", eventNote.closed()],
-        TERMINATED: ["TRANSFER_TERMINATED", reason],
-      };
-      const event = events[next];
-      if (event) logEvent(data, transfer.id, event[0], user.id, event[1]);
-      return transferSummary(data, transfer);
+      return moveTransfer(data, user, transfer, String(body.status) as TransferStatus, text(body.reason));
     },
   },
   {
@@ -1043,10 +1041,7 @@ const ROUTES: Route[] = [
     answer: ({ data, user, ids }) => {
       const transfer = find(data.transfers, ids[0], "Transfer");
       refuseIf(transfer.status !== "PENDING_CLOSURE" && "Transfer must be in PENDING_CLOSURE to close");
-      refuseIf(closureBlocker(factsOf(data, transfer)), 409);
-      applyStatus(data, transfer, "COMPLETED");
-      logEvent(data, transfer.id, "TRANSFER_COMPLETED", user.id, eventNote.closed());
-      return transferSummary(data, transfer);
+      return moveTransfer(data, user, transfer, "COMPLETED", null);
     },
   },
 

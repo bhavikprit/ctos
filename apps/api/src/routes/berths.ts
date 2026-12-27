@@ -1,12 +1,17 @@
 import { Router } from "express";
 import { prisma } from "../lib/prisma";
+import { atTerminalOf } from "../lib/transferRecords";
+import { authenticate, AuthRequest } from "../middleware/auth";
 
 const router = Router();
 
+router.use(authenticate);
+
 // GET /berths — List all berths
-router.get("/", async (_req, res) => {
+router.get("/", async (req: AuthRequest, res) => {
   try {
     const berths = await prisma.berth.findMany({
+      where: atTerminalOf(req.user!),
       include: {
         vesselCalls: {
           where: {

@@ -53,6 +53,14 @@ export function rolesForMove(from: string, to: string): Role[] {
   return to === "COMPLETED" || (from === "PAUSED" && to === "IN_PROGRESS") ? CAN_SUPERVISE : CAN_OPERATE;
 }
 
+/** Resuming a stopped transfer and ending one for good go on record with a reason. */
+export function reasonProblem(from: string, to: string, reason: string | null): string | null {
+  if (reason) return null;
+  if (from === "PAUSED" && to === "IN_PROGRESS") return "Give a reason for resuming the transfer.";
+  if (to === "TERMINATED") return "Give a reason for terminating the transfer.";
+  return null;
+}
+
 /** What a change of status does to the parcel, the tanks on either end and the ship's visit. */
 export const STATUS_EFFECTS: Partial<
   Record<
@@ -189,6 +197,12 @@ export interface TankLike {
   capacityM3: number;
   currentLevelM3: number;
   compatibleProducts: { product: { id: string } }[];
+}
+
+/** Product cannot be moved from a tank into the same tank. */
+export function sameTankProblem(transfer: Pick<TransferFacts, "sourceType" | "sourceId" | "destType" | "destId">): string | null {
+  const [first, second] = transferTankCodes(transfer);
+  return second !== undefined && first === second ? "Choose two different tanks." : null;
 }
 
 /** Why a tank cannot take part in a planned transfer, or null when it can. */
@@ -570,3 +584,31 @@ export const eventNote = {
   explained: (explanation: string) => `Difference explained: ${explanation}`,
   closed: () => "Reconciled and closed",
 };
+
+interface MoveEvent {
+  eventType:
+    | "TRANSFER_STARTED"
+    | "TRANSFER_RESUMED"
+    | "TRANSFER_PAUSED"
+    | "TRANSFER_COMPLETED"
+    | "TRANSFER_TERMINATED";
+  notes: string | null;
+}
+
+/** What the log says about a change of status, or null when it says nothing. */
+export function moveEvent(from: string, to: string, reason: string | null): MoveEvent | null {
+  switch (to) {
+    case "IN_PROGRESS":
+      return { eventType: from === "PAUSED" ? "TRANSFER_RESUMED" : "TRANSFER_STARTED", notes: reason };
+    case "PAUSED":
+      return { eventType: "TRANSFER_PAUSED", notes: reason };
+    case "COMPLETING":
+      return { eventType: "TRANSFER_COMPLETED", notes: eventNote.pumpingFinished() };
+    case "COMPLETED":
+      return { eventType: "TRANSFER_COMPLETED", notes: eventNote.closed() };
+    case "TERMINATED":
+      return { eventType: "TRANSFER_TERMINATED", notes: reason };
+    default:
+      return null;
+  }
+}

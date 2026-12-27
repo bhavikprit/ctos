@@ -1,7 +1,36 @@
 import { Router } from "express";
+import { z } from "zod";
+import { optionalText, positiveNumber, requiredText } from "../lib/fields";
+import { route } from "../lib/http";
 import { prisma } from "../lib/prisma";
+import { CAN_MANAGE } from "../lib/transferRules";
+import { authenticate, requireRole } from "../middleware/auth";
 
 const router = Router();
+
+router.use(authenticate);
+
+const NAME_AND_CODE = "Enter a name and a code.";
+const Named = z.object({ name: requiredText(NAME_AND_CODE), code: requiredText(NAME_AND_CODE) });
+
+const Terminal = Named.extend({ location: optionalText, description: optionalText });
+const Tank = Named.extend({
+  capacityM3: positiveNumber("a capacity"),
+  hlaM3: positiveNumber("the high level alarm"),
+  hhlaM3: positiveNumber("the high-high level alarm"),
+  tankType: optionalText,
+  heated: z.boolean().default(false),
+});
+const Pipeline = Named.extend({
+  diameterMm: positiveNumber("a diameter"),
+  lengthM: positiveNumber("a length"),
+  maxFlowRate: positiveNumber("a maximum flow"),
+});
+const Berth = Named.extend({
+  maxLOA: positiveNumber("a maximum length"),
+  maxDraft: positiveNumber("a maximum draft"),
+});
+const Pump = Named.extend({ maxFlowRate: positiveNumber("a maximum flow") });
 
 // GET /terminals — List all terminals
 router.get("/", async (_req, res) => {
@@ -77,35 +106,30 @@ router.get("/:id", async (req, res) => {
 });
 
 // POST /terminals — Create terminal
-router.post("/", async (req, res) => {
-  try {
-    const { name, code, location, description } = req.body;
-    const terminal = await prisma.terminal.create({
-      data: { name, code, location, description },
-    });
+router.post(
+  "/",
+  requireRole(...CAN_MANAGE),
+  route(async (req, res) => {
+    const terminal = await prisma.terminal.create({ data: Terminal.parse(req.body) });
     res.status(201).json(terminal);
-  } catch (error) {
-    console.error("Error creating terminal:", error);
-    res.status(500).json({ error: "Failed to create terminal" });
-  }
-});
+  })
+);
 
 // PATCH /terminals/:id — Update terminal
-router.patch("/:id", async (req, res) => {
-  try {
+router.patch(
+  "/:id",
+  requireRole(...CAN_MANAGE),
+  route(async (req, res) => {
     const terminal = await prisma.terminal.update({
       where: { id: req.params.id },
-      data: req.body,
+      data: Terminal.partial().parse(req.body),
     });
     res.json(terminal);
-  } catch (error) {
-    console.error("Error updating terminal:", error);
-    res.status(500).json({ error: "Failed to update terminal" });
-  }
-});
+  })
+);
 
 // DELETE /terminals/:id — Delete terminal
-router.delete("/:id", async (req, res) => {
+router.delete("/:id", requireRole(...CAN_MANAGE), async (req, res) => {
   try {
     await prisma.terminal.delete({ where: { id: req.params.id } });
     res.status(204).send();
@@ -118,89 +142,53 @@ router.delete("/:id", async (req, res) => {
 // ─── INFRASTRUCTURE MANAGEMENT ─────────────────────────────────
 
 // POST /terminals/:id/tanks — Add tank to terminal
-router.post("/:id/tanks", async (req, res) => {
-  try {
-    const { name, code, capacityM3, tankType, heated, hlaM3, hhlaM3 } = req.body;
-    const tank = await prisma.tank.create({
-      data: {
-        name, code, capacityM3, tankType, heated: heated || false,
-        hlaM3, hhlaM3,
-        terminalId: req.params.id,
-      },
-    });
+router.post(
+  "/:id/tanks",
+  requireRole(...CAN_MANAGE),
+  route(async (req, res) => {
+    const tank = await prisma.tank.create({ data: { ...Tank.parse(req.body), terminalId: req.params.id } });
     res.status(201).json(tank);
-  } catch (error) {
-    console.error("Error creating tank:", error);
-    res.status(500).json({ error: "Failed to create tank" });
-  }
-});
+  })
+);
 
 // POST /terminals/:id/pipelines — Add pipeline to terminal
-router.post("/:id/pipelines", async (req, res) => {
-  try {
-    const { name, code, diameterMm, lengthM, maxFlowRate } = req.body;
-    const pipeline = await prisma.pipeline.create({
-      data: {
-        name, code, diameterMm, lengthM, maxFlowRate,
-        terminalId: req.params.id,
-      },
-    });
+router.post(
+  "/:id/pipelines",
+  requireRole(...CAN_MANAGE),
+  route(async (req, res) => {
+    const pipeline = await prisma.pipeline.create({ data: { ...Pipeline.parse(req.body), terminalId: req.params.id } });
     res.status(201).json(pipeline);
-  } catch (error) {
-    console.error("Error creating pipeline:", error);
-    res.status(500).json({ error: "Failed to create pipeline" });
-  }
-});
+  })
+);
 
 // POST /terminals/:id/berths — Add berth to terminal
-router.post("/:id/berths", async (req, res) => {
-  try {
-    const { name, code, maxLOA, maxDraft } = req.body;
-    const berth = await prisma.berth.create({
-      data: {
-        name, code, maxLOA, maxDraft,
-        terminalId: req.params.id,
-      },
-    });
+router.post(
+  "/:id/berths",
+  requireRole(...CAN_MANAGE),
+  route(async (req, res) => {
+    const berth = await prisma.berth.create({ data: { ...Berth.parse(req.body), terminalId: req.params.id } });
     res.status(201).json(berth);
-  } catch (error) {
-    console.error("Error creating berth:", error);
-    res.status(500).json({ error: "Failed to create berth" });
-  }
-});
+  })
+);
 
 // POST /terminals/:id/pumps — Add pump to terminal
-router.post("/:id/pumps", async (req, res) => {
-  try {
-    const { name, code, maxFlowRate } = req.body;
-    const pump = await prisma.pump.create({
-      data: {
-        name, code, maxFlowRate,
-        terminalId: req.params.id,
-      },
-    });
+router.post(
+  "/:id/pumps",
+  requireRole(...CAN_MANAGE),
+  route(async (req, res) => {
+    const pump = await prisma.pump.create({ data: { ...Pump.parse(req.body), terminalId: req.params.id } });
     res.status(201).json(pump);
-  } catch (error) {
-    console.error("Error creating pump:", error);
-    res.status(500).json({ error: "Failed to create pump" });
-  }
-});
+  })
+);
 
 // POST /terminals/:id/valves — Add valve to terminal
-router.post("/:id/valves", async (req, res) => {
-  try {
-    const { name, code } = req.body;
-    const valve = await prisma.valve.create({
-      data: {
-        name, code,
-        terminalId: req.params.id,
-      },
-    });
+router.post(
+  "/:id/valves",
+  requireRole(...CAN_MANAGE),
+  route(async (req, res) => {
+    const valve = await prisma.valve.create({ data: { ...Named.parse(req.body), terminalId: req.params.id } });
     res.status(201).json(valve);
-  } catch (error) {
-    console.error("Error creating valve:", error);
-    res.status(500).json({ error: "Failed to create valve" });
-  }
-});
+  })
+);
 
 export { router as terminalRouter };

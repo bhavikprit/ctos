@@ -68,7 +68,9 @@ function stepFor(transfer: TransferDetail): Step {
       return blocker
         ? { text: "Pumping cannot start until both sides have signed the checklist.", blocker, link: checklist }
         : {
-            text: "The checklist is complete and signed by both sides.",
+            text: involvesShip(transfer.type)
+              ? "The checklist is complete and signed by both sides."
+              : "No ship is involved, so there is no ISGOTT checklist to sign.",
             moves: [{ label: "Mark Ready", icon: CheckCircle2, variant: "success", to: ["READY"] }],
           };
     }

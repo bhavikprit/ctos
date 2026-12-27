@@ -1,29 +1,60 @@
 import { Router, Response } from "express";
+import { TransferStatus, TransferType, VarianceCategory } from "@prisma/client";
+import { z } from "zod";
+import { optionalText, positiveNumber, requiredText } from "../lib/fields";
+import { HttpError, refuseIf, route } from "../lib/http";
 import prisma from "../lib/prisma";
+import {
+  CHECKLIST,
+  SUMMARY,
+  USER_REF,
+  WITH_FACTS,
+  applyStatus,
+  atTerminalOf,
+  changeTransfer,
+  listedFor,
+  loadTransfer,
+  logEvent,
+  moveTransfer,
+  type Transaction,
+  type TransferWithFacts,
+} from "../lib/transferRecords";
+import {
+  CAN_OPERATE,
+  CAN_PLAN,
+  CAN_SUPERVISE,
+  CAN_WRITE,
+  CHECKLIST_ITEMS,
+  LOCKED_MESSAGE,
+  canRecordShipFigure,
+  certificateFigures,
+  eventNote,
+  factsFrom,
+  isLocked,
+  positiveNumberProblem,
+  readingProblem,
+  reconcile,
+  sameTankProblem,
+  shoreFigure,
+  statusWords,
+  tankProblem,
+  transferTankCodes,
+} from "../lib/transferRules";
 import { authenticate, AuthRequest, requireRole } from "../middleware/auth";
-import { TransferStatus } from "@prisma/client";
 
+/**
+ * The steps of a transfer. What is allowed at each step is decided in
+ * lib/transferRules.ts, which the in-browser demo of the web app uses too.
+ */
 export const transferRouter = Router();
 
 transferRouter.use(authenticate);
 
-// Valid state transitions
-const VALID_TRANSITIONS: Record<TransferStatus, TransferStatus[]> = {
-  PLANNED: ["AWAITING_CHECKLIST"],
-  AWAITING_CHECKLIST: ["READY"],
-  READY: ["IN_PROGRESS"],
-  IN_PROGRESS: ["PAUSED", "COMPLETING"],
-  PAUSED: ["IN_PROGRESS", "TERMINATED"],
-  COMPLETING: ["PENDING_CLOSURE"],
-  PENDING_CLOSURE: ["COMPLETED"],
-  COMPLETED: [],
-  TERMINATED: [],
-};
-
-// Helper: generate transfer number
-async function generateTransferNumber(): Promise<string> {
+// Helper: generate transfer number. One at a time, or two planners could be given the same one.
+async function generateTransferNumber(db: Transaction): Promise<string> {
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('transfer_number'))`;
   const year = new Date().getFullYear();
-  const count = await prisma.transferRecord.count({
+  const count = await db.transferRecord.count({
     where: {
       transferNumber: { startsWith: `TRF-${year}` },
     },
@@ -31,23 +62,13 @@ async function generateTransferNumber(): Promise<string> {
   return `TRF-${year}-${String(count + 1).padStart(4, "0")}`;
 }
 
-// Helper: log transfer event
-async function logEvent(
-  transferId: string,
-  eventType: string,
-  userId: string | undefined,
-  value?: string,
-  notes?: string
-) {
-  await prisma.transferEvent.create({
-    data: {
-      transferId,
-      eventType: eventType as any,
-      userId: userId || undefined,
-      value,
-      notes,
-    },
-  });
+/** Signed figures are final. */
+function refuseIfCertified({ certificate }: TransferWithFacts) {
+  refuseIf(
+    (certificate?.terminalSignatory || certificate?.vesselSignatory) &&
+      "The quantity certificate is signed, so the figures can no longer change.",
+    409
+  );
 }
 
 // GET /api/v1/transfers — List all transfers
@@ -56,19 +77,13 @@ transferRouter.get("/", async (req: AuthRequest, res: Response) => {
     const { page = "1", limit = "25", status, type, search } = req.query;
     const skip = (Number(page) - 1) * Number(limit);
 
-    const where: any = {};
-    if (req.user?.terminalId) where.terminalId = req.user.terminalId;
+    const where: any = listedFor(req.user!);
     if (status) where.status = status;
     if (type) where.type = type;
     if (search) {
       where.OR = [
         { transferNumber: { contains: search as string, mode: "insensitive" } },
       ];
-    }
-
-    // Field operators can only see their own transfers
-    if (req.user?.role === "FIELD_OPERATOR") {
-      where.events = { some: { userId: req.user.id } };
     }
 
     const [data, total] = await Promise.all([
@@ -93,274 +108,200 @@ transferRouter.get("/", async (req: AuthRequest, res: Response) => {
 });
 
 // GET /api/v1/transfers/:id — Get transfer detail
-transferRouter.get("/:id", async (req: AuthRequest, res: Response) => {
-  try {
-    const transfer = await prisma.transferRecord.findUnique({
-      where: { id: req.params.id },
+transferRouter.get(
+  "/:id",
+  route(async (req, res) => {
+    const transfer = await prisma.transferRecord.findFirst({
+      where: { id: req.params.id, ...atTerminalOf(req.user!) },
       include: {
+        ...WITH_FACTS,
         parcel: {
           include: { product: true, vesselCall: { include: { berth: true } } },
         },
         route: true,
         events: {
-          orderBy: { timestamp: "desc" },
-          take: 50,
-          include: { user: { select: { id: true, name: true, role: true } } },
-        },
-        ullageReadings: {
-          orderBy: { timestamp: "desc" },
-          take: 20,
-        },
-        shipFigures: {
-          orderBy: { timestamp: "desc" },
-          take: 20,
+          orderBy: [{ timestamp: "desc" }, { id: "desc" }],
+          include: { user: USER_REF },
         },
         flowReadings: {
           orderBy: { timestamp: "desc" },
           take: 20,
         },
-        isgottChecklist: {
-          include: { items: { orderBy: { itemNumber: "asc" } } },
-        },
         shoreConnections: true,
-        certificate: true,
-        variance: true,
         communications: {
           orderBy: { timestamp: "asc" },
-          include: { user: { select: { id: true, name: true, role: true } } },
+          include: { user: USER_REF },
         },
       },
     });
-
-    if (!transfer) {
-      return res.status(404).json({ message: "Transfer not found" });
-    }
-
+    if (!transfer) throw new HttpError(404, "Transfer not found");
     res.json(transfer);
-  } catch (error) {
-    res.status(500).json({ message: "Failed to fetch transfer" });
-  }
+  })
+);
+
+const ENDS_MISSING = "Choose where the product comes from and where it goes.";
+const NewTransfer = z.object({
+  plannedVolume: positiveNumber("a planned volume"),
+  sourceType: requiredText(ENDS_MISSING),
+  sourceId: requiredText(ENDS_MISSING),
+  destType: requiredText(ENDS_MISSING),
+  destId: requiredText(ENDS_MISSING),
+  type: z.nativeEnum(TransferType, { message: "Choose the type of transfer." }),
+  parcelId: optionalText,
 });
 
 // POST /api/v1/transfers — Create transfer
 transferRouter.post(
   "/",
-  requireRole("ADMIN", "TERMINAL_MANAGER", "PLANNER"),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const { parcelId, type, sourceType, sourceId, destType, destId, plannedVolume } = req.body;
-      const terminalId = req.user?.terminalId;
+  requireRole(...CAN_PLAN),
+  route(async (req, res) => {
+    const planned = NewTransfer.parse(req.body);
+    const user = req.user!;
+    const { terminalId } = user;
+    if (!terminalId) throw new HttpError(400, "User must be assigned to a terminal");
 
-      if (!terminalId) {
-        return res.status(400).json({ message: "User must be assigned to a terminal" });
-      }
+    const parcel =
+      planned.parcelId === null
+        ? null
+        : await prisma.parcel.findFirst({
+            where: { id: planned.parcelId, vesselCall: { terminalId } },
+            include: { product: true },
+          });
+    refuseIf(planned.parcelId !== null && !parcel && "Parcel not found", 404);
 
-      const transferNumber = await generateTransferNumber();
-
-      const transfer = await prisma.transferRecord.create({
-        data: {
-          transferNumber,
-          parcelId,
-          type,
-          sourceType,
-          sourceId,
-          destType,
-          destId,
-          plannedVolume,
-          terminalId,
-        },
-        include: {
-          parcel: { include: { product: true } },
-        },
+    refuseIf(sameTankProblem(planned));
+    for (const code of transferTankCodes(planned)) {
+      const tank = await prisma.tank.findUnique({
+        where: { code_terminalId: { code, terminalId } },
+        include: { compatibleProducts: { include: { product: true } } },
       });
-
-      await logEvent(transfer.id, "TRANSFER_CREATED", req.user?.id, JSON.stringify({
-        type, plannedVolume, sourceType, sourceId, destType, destId,
-      }));
-
-      res.status(201).json(transfer);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to create transfer" });
+      if (!tank) throw new HttpError(404, `Tank ${code} not found`);
+      const role = planned.destType === "tank" && code === planned.destId ? "receiving" : "delivering";
+      refuseIf(tankProblem(tank, role, planned.plannedVolume, parcel?.product), 409);
     }
-  }
+
+    const transfer = await prisma.$transaction(async (db) => {
+      const created = await db.transferRecord.create({
+        data: { ...planned, terminalId, transferNumber: await generateTransferNumber(db) },
+        include: SUMMARY,
+      });
+      const note = eventNote.created(planned.type, planned.plannedVolume, parcel?.product.name);
+      await logEvent(db, created.id, "TRANSFER_CREATED", user.id, note, planned);
+      return created;
+    });
+    res.status(201).json(transfer);
+  })
 );
+
+const StatusChange = z.object({
+  status: z.nativeEnum(TransferStatus, { message: "Choose a transfer status." }),
+  reason: optionalText,
+});
 
 // PUT /api/v1/transfers/:id/status — Change transfer status (state machine)
 transferRouter.put(
   "/:id/status",
-  requireRole("ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER", "FIELD_OPERATOR"),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const { status: newStatus, reason } = req.body;
-      const transferId = req.params.id;
-
-      const transfer = await prisma.transferRecord.findUnique({
-        where: { id: transferId },
-      });
-
-      if (!transfer) {
-        return res.status(404).json({ message: "Transfer not found" });
-      }
-
-      // Validate transition
-      const allowed = VALID_TRANSITIONS[transfer.status];
-      if (!allowed.includes(newStatus)) {
-        return res.status(400).json({
-          message: `Invalid status transition: ${transfer.status} → ${newStatus}. Allowed: ${allowed.join(", ")}`,
-        });
-      }
-
-      // Resume from PAUSED requires supervisor
-      if (transfer.status === "PAUSED" && newStatus === "IN_PROGRESS") {
-        if (!["ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER"].includes(req.user!.role)) {
-          return res.status(403).json({
-            message: "Resume requires supervisor authorization",
-          });
-        }
-      }
-
-      const updateData: any = { status: newStatus };
-
-      if (newStatus === "IN_PROGRESS" && !transfer.startTime) {
-        updateData.startTime = new Date();
-      }
-      if (newStatus === "COMPLETED" || newStatus === "TERMINATED") {
-        updateData.endTime = new Date();
-      }
-
-      const updated = await prisma.transferRecord.update({
-        where: { id: transferId },
-        data: updateData,
-        include: {
-          parcel: { include: { product: true } },
-        },
-      });
-
-      // Map status to event type
-      const eventTypeMap: Record<string, string> = {
-        IN_PROGRESS: transfer.status === "PAUSED" ? "TRANSFER_RESUMED" : "TRANSFER_STARTED",
-        PAUSED: "TRANSFER_PAUSED",
-        COMPLETING: "TRANSFER_COMPLETED",
-        TERMINATED: "TRANSFER_TERMINATED",
-      };
-
-      const eventType = eventTypeMap[newStatus];
-      if (eventType) {
-        await logEvent(transferId, eventType, req.user?.id, undefined, reason);
-      }
-
-      res.json(updated);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to update transfer status" });
-    }
-  }
+  requireRole(...CAN_OPERATE),
+  route(async (req, res) => {
+    const { status, reason } = StatusChange.parse(req.body);
+    const user = req.user!;
+    const updated = await changeTransfer(user, req.params.id, (db, transfer) =>
+      moveTransfer(db, user, transfer, status, reason)
+    );
+    res.json(updated);
+  })
 );
+
+const EmergencyStop = z.object({ reason: requiredText("Reason is required for emergency stop") });
 
 // POST /api/v1/transfers/:id/emergency-stop — Emergency stop
 transferRouter.post(
   "/:id/emergency-stop",
-  requireRole("ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER", "FIELD_OPERATOR"),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const { reason } = req.body;
-      const transferId = req.params.id;
-
-      if (!reason) {
-        return res.status(400).json({ message: "Reason is required for emergency stop" });
-      }
-
-      const transfer = await prisma.transferRecord.findUnique({
-        where: { id: transferId },
-      });
-
-      if (!transfer) {
-        return res.status(404).json({ message: "Transfer not found" });
-      }
-
-      if (transfer.status !== "IN_PROGRESS") {
-        return res.status(400).json({
-          message: "Emergency stop only available for in-progress transfers",
-        });
-      }
-
-      const updated = await prisma.transferRecord.update({
-        where: { id: transferId },
-        data: { status: "PAUSED" },
-      });
-
-      await logEvent(transferId, "EMERGENCY_STOP", req.user?.id, JSON.stringify({
-        reason, previousStatus: transfer.status,
-      }), `EMERGENCY STOP: ${reason}`);
-
-      res.json(updated);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to execute emergency stop" });
-    }
-  }
+  requireRole(...CAN_OPERATE),
+  route(async (req, res) => {
+    const { reason } = EmergencyStop.parse(req.body);
+    const user = req.user!;
+    const stopped = await changeTransfer(user, req.params.id, async (db, transfer) => {
+      refuseIf(transfer.status !== "IN_PROGRESS" && "Emergency stop only available for in-progress transfers");
+      const updated = await applyStatus(db, transfer, "PAUSED");
+      await logEvent(db, transfer.id, "EMERGENCY_STOP", user.id, reason, { reason, previousStatus: transfer.status });
+      return updated;
+    });
+    res.json(stopped);
+  })
 );
+
+const FlowRate = z.object({ flowRate: positiveNumber("a flow rate"), segmentId: optionalText });
 
 // POST /api/v1/transfers/:id/flow-rate — Record flow rate
 transferRouter.post(
   "/:id/flow-rate",
-  requireRole("ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER", "FIELD_OPERATOR"),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const { flowRate, segmentId } = req.body;
-      const transferId = req.params.id;
-
-      const reading = await prisma.flowReading.create({
-        data: {
-          transferId,
-          pipelineSegmentId: segmentId,
-          flowRateM3h: flowRate,
-        },
+  requireRole(...CAN_OPERATE),
+  route(async (req, res) => {
+    const { flowRate, segmentId } = FlowRate.parse(req.body);
+    const user = req.user!;
+    const reading = await changeTransfer(user, req.params.id, async (db, transfer) => {
+      refuseIf(transfer.status !== "IN_PROGRESS" && "The flow rate can only be recorded while pumping.");
+      const recorded = await db.flowReading.create({
+        data: { transferId: transfer.id, pipelineSegmentId: segmentId, flowRateM3h: flowRate },
       });
-
-      // Update current flow rate on transfer
-      await prisma.transferRecord.update({
-        where: { id: transferId },
-        data: { flowRateM3h: flowRate },
-      });
-
-      await logEvent(transferId, "FLOW_RATE_CHANGE", req.user?.id, JSON.stringify({
-        flowRate, segmentId,
-      }));
-
-      res.status(201).json(reading);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to record flow rate" });
-    }
-  }
+      await db.transferRecord.update({ where: { id: transfer.id }, data: { flowRateM3h: flowRate } });
+      const note = eventNote.flowRate(flowRate);
+      await logEvent(db, transfer.id, "FLOW_RATE_CHANGE", user.id, note, { flowRate, segmentId });
+      return recorded;
+    });
+    res.status(201).json(reading);
+  })
 );
 
 // POST /api/v1/transfers/:id/ullage — Record ullage reading
 transferRouter.post(
   "/:id/ullage",
-  requireRole("ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER", "FIELD_OPERATOR"),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const { tankId, readingType, value, temperature } = req.body;
+  requireRole(...CAN_OPERATE),
+  route(async (req, res) => {
+    const { tankId, readingType, value, temperature } = req.body;
+    const user = req.user!;
+    const reading = await changeTransfer(user, req.params.id, async (db, transfer) => {
+      const tank = await db.tank.findFirst({ where: { id: String(tankId), terminalId: transfer.terminalId } });
+      if (!tank) throw new HttpError(404, "Tank not found");
+      refuseIf(readingProblem(factsFrom(transfer), tank, { readingType, value, temperature }));
+      refuseIfCertified(transfer);
 
-      const reading = await prisma.ullageReading.create({
+      const recorded = await db.ullageReading.create({
         data: {
-          transferId: req.params.id,
-          tankId,
+          transferId: transfer.id,
+          tankId: tank.id,
           readingType,
           valueM3: value,
           temperatureC: temperature,
-          observedBy: req.user!.id,
+          observedBy: user.id,
         },
+        include: { tank: { select: { code: true } } },
+      });
+      await db.tank.update({
+        where: { id: tank.id },
+        data: { currentLevelM3: value, temperatureC: temperature ?? undefined },
       });
 
-      await logEvent(req.params.id, "ULLAGE_READING", req.user?.id, JSON.stringify({
-        tankId, readingType, value, temperature,
-      }));
+      // The shore figure follows the readings, and so does a certificate nobody has signed yet.
+      const facts = factsFrom({ ...transfer, ullageReadings: [...transfer.ullageReadings, recorded] });
+      await db.transferRecord.update({
+        where: { id: transfer.id },
+        data: { actualVolume: shoreFigure(facts)?.volumeM3 ?? null },
+      });
+      if (transfer.certificate) {
+        const result = certificateFigures(facts, transfer.parcel?.product);
+        if (result.problem === null) {
+          await db.quantityCertificate.update({ where: { id: transfer.certificate.id }, data: result.figures });
+        }
+      }
 
-      res.status(201).json(reading);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to record ullage" });
-    }
-  }
+      const note = eventNote.reading(readingType, tank.code, value, temperature);
+      await logEvent(db, transfer.id, "ULLAGE_READING", user.id, note, { tankId, readingType, value, temperature });
+      return recorded;
+    });
+    res.status(201).json(reading);
+  })
 );
 
 // GET /api/v1/transfers/:id/ullage — Get ullage readings
@@ -376,74 +317,57 @@ transferRouter.get("/:id/ullage", async (req: AuthRequest, res: Response) => {
   }
 });
 
+const NewShipFigure = z.object({
+  volume: positiveNumber("the ship's figure"),
+  method: optionalText,
+  notes: optionalText,
+});
+
 // POST /api/v1/transfers/:id/ship-figures — Record ship figure
 transferRouter.post(
   "/:id/ship-figures",
-  requireRole("ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER"),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const { volume, method, notes } = req.body;
-
-      const figure = await prisma.shipFigure.create({
+  requireRole(...CAN_SUPERVISE),
+  route(async (req, res) => {
+    const { volume, method, notes } = NewShipFigure.parse(req.body);
+    const user = req.user!;
+    const figure = await changeTransfer(user, req.params.id, async (db, transfer) => {
+      refuseIf(
+        !canRecordShipFigure(transfer) &&
+          `The ship's figure cannot be recorded while the transfer is ${statusWords(transfer.status)}.`
+      );
+      refuseIfCertified(transfer);
+      const recorded = await db.shipFigure.create({
         data: {
-          transferId: req.params.id,
-          reportedBy: req.user!.id,
+          transferId: transfer.id,
+          reportedBy: user.id,
           volumeM3: volume,
           method,
           notes,
+          // Same clock as the end of pumping, which decides whether this figure is the final one.
+          timestamp: new Date(),
         },
       });
-
-      await logEvent(req.params.id, "SHIP_FIGURE_RECORDED", req.user?.id, JSON.stringify({
-        volume, method,
-      }));
-
-      res.status(201).json(figure);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to record ship figure" });
-    }
-  }
+      const note = eventNote.shipFigure(volume);
+      await logEvent(db, transfer.id, "SHIP_FIGURE_RECORDED", user.id, note, { volume, method });
+      return recorded;
+    });
+    res.status(201).json(figure);
+  })
 );
 
 // GET /api/v1/transfers/:id/variance — Get running variance
-transferRouter.get("/:id/variance", async (req: AuthRequest, res: Response) => {
-  try {
-    const transferId = req.params.id;
-
-    // Get latest shore and ship figures
-    const latestUllage = await prisma.ullageReading.findMany({
-      where: { transferId },
-      orderBy: { timestamp: "desc" },
-    });
-
-    const latestShipFigure = await prisma.shipFigure.findFirst({
-      where: { transferId },
-      orderBy: { timestamp: "desc" },
-    });
-
-    // Calculate shore received (sum of ullage changes)
-    const openingUllage = latestUllage.find(u => u.readingType === "opening");
-    const currentUllage = latestUllage.find(u => u.readingType === "current") || latestUllage[0];
-    
-    const shoreReceived = currentUllage && openingUllage
-      ? currentUllage.valueM3 - openingUllage.valueM3
-      : 0;
-
-    const shipDischarged = latestShipFigure?.volumeM3 || 0;
-    const variance = shoreReceived - shipDischarged;
-    const variancePct = shipDischarged > 0 ? (variance / shipDischarged) * 100 : 0;
-
+transferRouter.get(
+  "/:id/variance",
+  route(async (req, res) => {
+    const reconciliation = reconcile(factsFrom(await loadTransfer(prisma, req.user!, req.params.id)));
+    const shoreVsShip = reconciliation.comparisons.find((comparison) => comparison.label === "Shore vs ship");
     res.json({
-      shoreReceived: Math.round(shoreReceived * 100) / 100,
-      shipDischarged: Math.round(shipDischarged * 100) / 100,
-      varianceM3: Math.round(variance * 100) / 100,
-      variancePct: Math.round(variancePct * 1000) / 1000,
-      status: Math.abs(variancePct) > 0.5 ? "critical" : Math.abs(variancePct) > 0.3 ? "warning" : "normal",
+      ...reconciliation,
+      varianceM3: shoreVsShip?.differenceM3 ?? 0,
+      variancePct: shoreVsShip?.differencePct ?? 0,
     });
-  } catch (error) {
-    res.status(500).json({ message: "Failed to calculate variance" });
-  }
-});
+  })
+);
 
 // GET /api/v1/transfers/:id/events — Get event log
 transferRouter.get("/:id/events", async (req: AuthRequest, res: Response) => {
@@ -459,29 +383,26 @@ transferRouter.get("/:id/events", async (req: AuthRequest, res: Response) => {
   }
 });
 
+const NewMessage = z.object({ message: requiredText("Enter a message.") });
+
 // POST /api/v1/transfers/:id/communications — Add communication
 transferRouter.post(
   "/:id/communications",
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const { message } = req.body;
-
-      const comm = await prisma.communication.create({
-        data: {
-          transferId: req.params.id,
-          userId: req.user!.id,
-          message,
-        },
-        include: { user: { select: { id: true, name: true, role: true } } },
+  requireRole(...CAN_WRITE),
+  route(async (req, res) => {
+    const { message } = NewMessage.parse(req.body);
+    const user = req.user!;
+    const communication = await changeTransfer(user, req.params.id, async (db, transfer) => {
+      refuseIf(isLocked(transfer.status) && LOCKED_MESSAGE);
+      const added = await db.communication.create({
+        data: { transferId: transfer.id, userId: user.id, message },
+        include: { user: USER_REF },
       });
-
-      await logEvent(req.params.id, "COMMUNICATION", req.user?.id, undefined, message);
-
-      res.status(201).json(comm);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to add communication" });
-    }
-  }
+      await logEvent(db, transfer.id, "COMMUNICATION", user.id, message);
+      return added;
+    });
+    res.status(201).json(communication);
+  })
 );
 
 // GET /api/v1/transfers/:id/communications — Get communications
@@ -501,64 +422,20 @@ transferRouter.get("/:id/communications", async (req: AuthRequest, res: Response
 // POST /api/v1/transfers/:id/isgott — Create ISGOTT checklist
 transferRouter.post(
   "/:id/isgott",
-  requireRole("ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER"),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const transferId = req.params.id;
-
-      // Check if checklist already exists
-      const existing = await prisma.isgottChecklist.findUnique({
-        where: { transferId },
+  requireRole(...CAN_SUPERVISE),
+  route(async (req, res) => {
+    const checklist = await changeTransfer(req.user!, req.params.id, async (db, transfer) => {
+      refuseIf(transfer.isgottChecklist && "ISGOTT checklist already exists for this transfer", 409);
+      refuseIf(isLocked(transfer.status) && LOCKED_MESSAGE);
+      const created = await db.isgottChecklist.create({
+        data: { transferId: transfer.id, items: { create: CHECKLIST_ITEMS } },
+        ...CHECKLIST,
       });
-
-      if (existing) {
-        return res.status(409).json({ message: "ISGOTT checklist already exists for this transfer" });
-      }
-
-      // Create checklist with default items (subset of ISGOTT 7th Edition)
-      const checklist = await prisma.isgottChecklist.create({
-        data: {
-          transferId,
-          items: {
-            create: [
-              // Part A — Ship/Shore Joint
-              { section: "A", itemNumber: 1, description: "Ship is securely moored" },
-              { section: "A", itemNumber: 2, description: "Emergency towing-off pennants are correctly rigged and clearly visible" },
-              { section: "A", itemNumber: 3, description: "Ship/shore communication system is operative and tested" },
-              { section: "A", itemNumber: 4, description: "Oil spill containment equipment is in place" },
-              { section: "A", itemNumber: 5, description: "Cargo hoses/arms are in good condition and properly connected" },
-              { section: "A", itemNumber: 6, description: "Emergency shutdown procedure is understood and agreed" },
-              { section: "A", itemNumber: 7, description: "Cargo transfer rate and maximum pressure are agreed" },
-              { section: "A", itemNumber: 8, description: "Vapour return system is connected and tested (if applicable)" },
-              { section: "A", itemNumber: 9, description: "Fire-fighting equipment is positioned and ready for immediate use" },
-              { section: "A", itemNumber: 10, description: "Scuppers are effectively plugged" },
-              { section: "A", itemNumber: 11, description: "Smoking regulations are understood and being enforced" },
-              { section: "A", itemNumber: 12, description: "Naked light regulations are understood and being enforced" },
-              { section: "A", itemNumber: 13, description: "Shore-to-ship gangway is safe and in good condition" },
-              { section: "A", itemNumber: 14, description: "All cargo tank lids closed except those in use" },
-              { section: "A", itemNumber: 15, description: "Drip trays under manifold connections are in position" },
-              // Part B — Terminal only
-              { section: "B", itemNumber: 1, description: "Pipeline system has been checked and is correctly set for the transfer" },
-              { section: "B", itemNumber: 2, description: "All valves in the transfer route verified open/closed as required" },
-              { section: "B", itemNumber: 3, description: "Receiving tank level is within safe limits for the planned transfer" },
-              { section: "B", itemNumber: 4, description: "Tank farm fire protection systems are operational" },
-              { section: "B", itemNumber: 5, description: "Emergency response team is on standby" },
-              { section: "B", itemNumber: 6, description: "All shore electrical equipment in the hazardous zone is certified" },
-              { section: "B", itemNumber: 7, description: "Environmental monitoring is in place" },
-              { section: "B", itemNumber: 8, description: "Product Material Safety Data Sheet available at the control room" },
-            ],
-          },
-        },
-        include: { items: { orderBy: { itemNumber: "asc" } } },
-      });
-
-      await logEvent(transferId, "CHECKLIST_COMPLETED", req.user?.id);
-
-      res.status(201).json(checklist);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to create ISGOTT checklist" });
-    }
-  }
+      if (transfer.status === "PLANNED") await applyStatus(db, transfer, "AWAITING_CHECKLIST");
+      return created;
+    });
+    res.status(201).json(checklist);
+  })
 );
 
 // GET /api/v1/transfers/:id/isgott — Get ISGOTT checklist
@@ -579,121 +456,95 @@ transferRouter.get("/:id/isgott", async (req: AuthRequest, res: Response) => {
   }
 });
 
-// POST /api/v1/transfers/:id/complete — Mark transfer complete
+// POST /api/v1/transfers/:id/certificate — Make the quantity certificate from the final figures
+transferRouter.post(
+  "/:id/certificate",
+  requireRole(...CAN_SUPERVISE),
+  route(async (req, res) => {
+    const user = req.user!;
+    const certificate = await changeTransfer(user, req.params.id, async (db, transfer) => {
+      refuseIf(transfer.certificate && "This transfer already has a quantity certificate.", 409);
+      const result = certificateFigures(factsFrom(transfer), transfer.parcel?.product);
+      if (result.problem !== null) throw new HttpError(409, result.problem);
+      const created = await db.quantityCertificate.create({ data: { transferId: transfer.id, ...result.figures } });
+      const note = eventNote.certificate(created.netVolume15C);
+      await logEvent(db, transfer.id, "CERTIFICATE_GENERATED", user.id, note);
+      return created;
+    });
+    res.status(201).json(certificate);
+  })
+);
+
+// POST /api/v1/transfers/:id/complete — Finish pumping, with the closing meter reading if there is a meter
 transferRouter.post(
   "/:id/complete",
-  requireRole("ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER"),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const { closingMeterReading } = req.body;
-      const transferId = req.params.id;
-
-      const transfer = await prisma.transferRecord.findUnique({
-        where: { id: transferId },
+  requireRole(...CAN_SUPERVISE),
+  route(async (req, res) => {
+    const { closingMeterReading } = req.body;
+    refuseIf(closingMeterReading != null && positiveNumberProblem(closingMeterReading, "a closing meter reading"));
+    const user = req.user!;
+    const updated = await changeTransfer(user, req.params.id, async (db, transfer) => {
+      const moved = await moveTransfer(db, user, transfer, "COMPLETING", null);
+      if (closingMeterReading == null) return moved;
+      return db.transferRecord.update({
+        where: { id: transfer.id },
+        data: { actualVolume: closingMeterReading },
+        include: SUMMARY,
       });
-
-      if (!transfer || transfer.status !== "IN_PROGRESS") {
-        return res.status(400).json({ message: "Transfer must be IN_PROGRESS to complete" });
-      }
-
-      const updated = await prisma.transferRecord.update({
-        where: { id: transferId },
-        data: {
-          status: "COMPLETING",
-          actualVolume: closingMeterReading,
-        },
-      });
-
-      await logEvent(transferId, "TRANSFER_COMPLETED", req.user?.id, JSON.stringify({
-        closingMeterReading,
-      }));
-
-      res.json(updated);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to complete transfer" });
-    }
-  }
+    });
+    res.json(updated);
+  })
 );
 
 // POST /api/v1/transfers/:id/close — Close transfer
 transferRouter.post(
   "/:id/close",
-  requireRole("ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER"),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const transferId = req.params.id;
-
-      const transfer = await prisma.transferRecord.findUnique({
-        where: { id: transferId },
-        include: { variance: true },
-      });
-
-      if (!transfer) {
-        return res.status(404).json({ message: "Transfer not found" });
-      }
-
-      if (transfer.status !== "PENDING_CLOSURE") {
-        return res.status(400).json({ message: "Transfer must be in PENDING_CLOSURE to close" });
-      }
-
-      // Check if variance is resolved
-      if (transfer.variance && Math.abs(transfer.variance.variancePct) > 0.5 && !transfer.variance.explanation) {
-        return res.status(400).json({
-          message: "Transfer cannot be closed with unresolved variance above tolerance",
-        });
-      }
-
-      const updated = await prisma.transferRecord.update({
-        where: { id: transferId },
-        data: { status: "COMPLETED", endTime: new Date() },
-      });
-
-      res.json(updated);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to close transfer" });
-    }
-  }
+  requireRole(...CAN_SUPERVISE),
+  route(async (req, res) => {
+    const user = req.user!;
+    const closed = await changeTransfer(user, req.params.id, async (db, transfer) => {
+      refuseIf(transfer.status !== "PENDING_CLOSURE" && "Transfer must be in PENDING_CLOSURE to close");
+      return moveTransfer(db, user, transfer, "COMPLETED", null);
+    });
+    res.json(closed);
+  })
 );
+
+const Explanation = z.object({
+  explanation: requiredText("Explain the difference."),
+  category: z.nativeEnum(VarianceCategory, { message: "Choose what caused the difference." }),
+});
 
 // POST /api/v1/transfers/:id/variance-explain — Submit variance explanation
 transferRouter.post(
   "/:id/variance-explain",
-  requireRole("ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER"),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const { bolVolume, shoreVolume, shipVolume, category, explanation } = req.body;
-      const transferId = req.params.id;
-
-      const variancePct = shipVolume > 0 ? ((shoreVolume - shipVolume) / shipVolume) * 100 : 0;
-
-      const variance = await prisma.transferVariance.upsert({
-        where: { transferId },
-        create: {
-          transferId,
-          bolVolume,
-          shoreVolume,
-          shipVolume,
-          variancePct,
-          category,
-          explanation,
-          resolvedBy: req.user!.id,
-          resolvedAt: new Date(),
-        },
-        update: {
-          bolVolume,
-          shoreVolume,
-          shipVolume,
-          variancePct,
-          category,
-          explanation,
-          resolvedBy: req.user!.id,
-          resolvedAt: new Date(),
-        },
+  requireRole(...CAN_SUPERVISE),
+  route(async (req, res) => {
+    const user = req.user!;
+    const variance = await changeTransfer(user, req.params.id, async (db, transfer) => {
+      refuseIf(isLocked(transfer.status) && LOCKED_MESSAGE);
+      const { explanation, category } = Explanation.parse(req.body);
+      // The figures come from the readings on record, never from the request.
+      const { bolVolume, shoreReceived, shipDischarged, worst } = reconcile(factsFrom(transfer));
+      if (!worst) throw new HttpError(409, "There are no two figures to compare yet.");
+      const explained = {
+        bolVolume,
+        shoreVolume: shoreReceived ?? 0,
+        shipVolume: shipDischarged ?? 0,
+        variancePct: worst.differencePct,
+        category,
+        explanation,
+        resolvedBy: user.id,
+        resolvedAt: new Date(),
+      };
+      const saved = await db.transferVariance.upsert({
+        where: { transferId: transfer.id },
+        create: { transferId: transfer.id, ...explained },
+        update: explained,
       });
-
-      res.json(variance);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to submit variance explanation" });
-    }
-  }
+      await logEvent(db, transfer.id, "VARIANCE_ALERT", user.id, eventNote.explained(explanation));
+      return saved;
+    });
+    res.json(variance);
+  })
 );

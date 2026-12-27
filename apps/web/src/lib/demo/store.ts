@@ -4,7 +4,7 @@ import { createSampleData, type DemoData } from "./sampleData";
 const KEY = "ctos_demo_data";
 
 /** Raise this when the sample data changes shape, so copies saved earlier are replaced. */
-const VERSION = 1;
+const VERSION = 2;
 
 /** The sample times count back from "now", so a copy left alone for a day is out of date. */
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;

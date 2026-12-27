@@ -10,6 +10,9 @@ import { transferRouter } from "./routes/transfers";
 import { productRouter } from "./routes/products";
 import { berthRouter } from "./routes/berths";
 import { terminalRouter } from "./routes/terminals";
+import { isgottRouter } from "./routes/isgott";
+import { certificateRouter } from "./routes/certificates";
+import { activityRouter } from "./routes/activity";
 import { errorHandler } from "./middleware/errorHandler";
 
 dotenv.config();
@@ -39,6 +42,9 @@ app.use("/api/v1/transfers", transferRouter);
 app.use("/api/v1/products", productRouter);
 app.use("/api/v1/berths", berthRouter);
 app.use("/api/v1/terminals", terminalRouter);
+app.use("/api/v1/isgott", isgottRouter);
+app.use("/api/v1/certificates", certificateRouter);
+app.use("/api/v1/activity", activityRouter);
 
 // Error handler (must be last)
 app.use(errorHandler);

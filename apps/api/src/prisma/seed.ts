@@ -1,5 +1,6 @@
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { CHECKLIST_ITEMS } from "../lib/transferRules";
 
 const prisma = new PrismaClient();
 
@@ -184,7 +185,8 @@ async function main() {
         code: tc.code,
         capacityM3: tc.capacity,
         currentLevelM3: tc.currentLevel,
-        status: tc.currentLevel > 0 ? "IN_USE" : "AVAILABLE",
+        // T101 receives the sample transfer and T502 is kept for the next parcel.
+        status: tc.code === "T101" ? "IN_USE" : tc.code === "T502" ? "ALLOCATED" : "AVAILABLE",
         hlaM3: tc.capacity * 0.9,
         hhlaM3: tc.capacity * 0.95,
         positionX: tc.posX,
@@ -246,19 +248,21 @@ async function main() {
   // 7. SAMPLE VESSEL CALLS
   // ============================================================
   const now = new Date();
-  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  const hoursAgo = (hours: number) => new Date(now.getTime() - hours * 60 * 60 * 1000);
+  const tankId = async (code: string) =>
+    (await prisma.tank.findUniqueOrThrow({ where: { code_terminalId: { code, terminalId: terminal.id } } })).id;
   const nextWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
   const vc1 = await prisma.vesselCall.create({
     data: {
       vesselName: "MT Chem Voyager",
       imoNumber: "9876543",
-      eta: tomorrow,
+      eta: hoursAgo(9),
       agent: "Global Ship Agency",
-      status: "BERTHED",
+      status: "OPERATIONS",
       berthId: berths[0].id,
       terminalId: terminal.id,
-      ata: new Date(now.getTime() - 2 * 60 * 60 * 1000),
+      ata: hoursAgo(8),
       notes: "Carrying methanol and benzene from Rotterdam",
     },
   });
@@ -286,11 +290,11 @@ async function main() {
       owner: "ChemCorp International",
       qualitySpec: "ASTM D1152",
       status: "TRANSFERRING",
-      allocatedTankId: null,
+      allocatedTankId: await tankId("T101"),
     },
   });
 
-  const parcel2 = await prisma.parcel.create({
+  await prisma.parcel.create({
     data: {
       vesselCallId: vc1.id,
       productId: productMap["BNZ"],
@@ -298,7 +302,7 @@ async function main() {
       owner: "Petrostar Trading",
       qualitySpec: "ASTM D4734",
       status: "ALLOCATED",
-      allocatedTankId: null,
+      allocatedTankId: await tankId("T502"),
     },
   });
 
@@ -327,23 +331,51 @@ async function main() {
       sourceType: "vessel",
       sourceId: vc1.id,
       destType: "tank",
-      destId: "T103",
+      destId: "T101",
       plannedVolume: 3000,
       flowRateM3h: 250,
-      startTime: new Date(now.getTime() - 4 * 60 * 60 * 1000),
+      startTime: hoursAgo(4),
       terminalId: terminal.id,
+      // The level before pumping started, which every later reading is compared with.
+      ullageReadings: {
+        create: {
+          tankId: await tankId("T101"),
+          readingType: "opening",
+          valueM3: 200,
+          temperatureC: 23.5,
+          observedBy: users[4].id, // Field operator
+          timestamp: hoursAgo(4.5),
+        },
+      },
+      isgottChecklist: {
+        create: {
+          terminalSignatory: users[2].name,
+          vesselSignatory: "Chief Officer, MT Chem Voyager",
+          terminalSignedAt: hoursAgo(5),
+          vesselSignedAt: hoursAgo(5),
+          completedAt: hoursAgo(5),
+          items: {
+            create: CHECKLIST_ITEMS.map((item) => ({
+              ...item,
+              status: "COMPLIANT" as const,
+              checkedBy: users[2].id,
+              checkedAt: hoursAgo(5),
+            })),
+          },
+        },
+      },
     },
   });
 
   // Events for the active transfer
   const eventTimes = [
-    { offset: -4 * 60, type: "TRANSFER_CREATED" as const },
-    { offset: -3.5 * 60, type: "ROUTE_CONFIRMED" as const },
-    { offset: -3 * 60, type: "CHECKLIST_COMPLETED" as const },
-    { offset: -2.5 * 60, type: "TRANSFER_STARTED" as const },
-    { offset: -2 * 60, type: "FLOW_RATE_CHANGE" as const },
-    { offset: -1 * 60, type: "ULLAGE_READING" as const },
-    { offset: -0.5 * 60, type: "SHIP_FIGURE_RECORDED" as const },
+    { offset: -7 * 60, type: "TRANSFER_CREATED" as const },
+    { offset: -6 * 60, type: "ROUTE_CONFIRMED" as const },
+    { offset: -5 * 60, type: "CHECKLIST_COMPLETED" as const },
+    { offset: -5 * 60 + 5, type: "CHECKLIST_SIGNED" as const },
+    { offset: -4.5 * 60, type: "ULLAGE_READING" as const },
+    { offset: -4 * 60, type: "TRANSFER_STARTED" as const },
+    { offset: -4 * 60 + 5, type: "FLOW_RATE_CHANGE" as const },
   ];
 
   for (const evt of eventTimes) {

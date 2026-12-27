@@ -149,6 +149,8 @@ ctos/
 | Domain-specific component | `apps/web/src/components/{domain}/` |
 | Custom hook | `apps/web/src/hooks/` |
 | Shared types | `packages/shared/src/` |
+| Transfer rules (what is allowed at each step) | `apps/api/src/lib/transferRules.ts` **and** the same file in `apps/web/src/lib/`. `npm test` in `apps/api` fails if the two differ |
+| Sample data for the in-browser demo | `apps/web/src/lib/demo/` |
 | Database schema changes | `apps/api/src/prisma/schema.prisma` |
 
 ---

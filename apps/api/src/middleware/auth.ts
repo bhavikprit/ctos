@@ -5,7 +5,7 @@ import { UserRole } from "@prisma/client";
 
 const JWT_SECRET = process.env.JWT_SECRET || "ctos-dev-secret-key-change-in-production";
 
-export interface AuthRequest extends Request {
+export interface AuthRequest extends Request<Record<string, string>> {
   user?: {
     id: string;
     email: string;

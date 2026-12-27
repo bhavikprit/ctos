@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Demo without a backend** — The web app runs on sample data in the browser when no API is available, with the same rules as the API and a reset button
+- **Transfer workflow, start to finish** — Next-step panel, opening/current/closing tank readings, ship's figures, two-party signatures on the checklist and the certificate, and a three-way reconciliation that has to be explained outside ±0.5%
+- **Vessel calls** — Mark a ship arrived, berthed or departed, allocate a tank to a parcel and set up its transfer from there
+- **API** — `PUT /isgott/:id/items/:itemId`, `POST /isgott/:id/sign`, `POST /transfers/:id/certificate`, `POST /certificates/:id/sign` and `GET /activity`, which the web app called but the API did not have
+- Tests for the transfer rules (`npm test` in `apps/api`)
+
+### Changed
+- Dashboard, berths, products, diagram, activity and terminals pages show live records instead of fixed examples
+- Reports, settings, safety data sheets and notifications are marked as previews
+- The API only starts pumping after a complete, co-signed ISGOTT checklist (when a ship is involved) and an opening tank reading, and only closes a transfer when its final figures are in and any gap is explained
+- The API works out the variance from the recorded readings instead of trusting the figures in the request
+- Pages work on phones
+
+### Fixed
+- Products, berths and terminals could be read and changed through the API without signing in
+- The API type-check failed with the installed Express types
+- The seed sent methanol into a tank that is not approved for it
+
+### Removed
+- Buttons and columns without any function or data behind them: add and edit product, UN/CAS numbers and stock on the products page, export on the activity page, delete on the terminals pages
+
 ## [0.1.0] — 2026-03-13
 
 ### Added

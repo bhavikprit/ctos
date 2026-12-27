@@ -154,6 +154,19 @@ cd apps/api && npm run dev    # Backend  → http://localhost:8000
 
 Navigate to [http://localhost:3000](http://localhost:3000). You'll see the **login screen** with 6 pre-seeded users. Click any user card to log in as that role.
 
+### Try It Without a Backend
+
+The web app can also run on its own, on sample data inside the browser. It follows the same transfer rules as the API, keeps every change in the visitor's own browser, and has a **Reset demo** button to start over.
+
+This happens by itself when `NEXT_PUBLIC_API_URL` is not set (or points to `localhost`) and
+
+- nothing answers at that address when you open the login screen, or
+- the site is opened from a public address, which makes it a demo you can host without a server.
+
+Set `NEXT_PUBLIC_DEMO_MODE=true` or `false` in `apps/web/.env.local` to decide it yourself. With a real API address the app never falls back to sample data.
+
+The reports, settings, safety data sheets and notifications pages are previews. They are not connected to any data yet.
+
 ---
 
 ## 📁 Project Structure
