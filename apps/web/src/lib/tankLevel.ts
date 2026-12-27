@@ -1,6 +1,6 @@
 import type { Tank } from "@/lib/types";
 
-export type LevelAlarm = "HLA" | "HHLA" | null;
+type LevelAlarm = "HLA" | "HHLA" | null;
 
 /** How full a tank is, and which of its two level alarms it has reached. */
 export function tankLevel(tank: Pick<Tank, "capacityM3" | "currentLevelM3" | "hlaM3" | "hhlaM3">) {

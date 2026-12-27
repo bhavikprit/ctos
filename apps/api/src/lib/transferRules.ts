@@ -569,12 +569,14 @@ export function certificateFigures(
 
 // ─── Wording of the event log ──────────────────────────────────────────
 
+const capitalized = (words: string) => `${words[0].toUpperCase()}${words.slice(1)}`;
+
 export const eventNote = {
   created: (type: string, volume: number, product?: string) =>
-    `${statusWords(type)}, ${formatNumber(volume)} m³${product ? ` of ${product}` : ""}`,
+    `${capitalized(statusWords(type))}, ${formatNumber(volume)} m³${product ? ` of ${product}` : ""}`,
   flowRate: (value: number) => `Flow rate set to ${formatNumber(value)} m³/h`,
   reading: (readingType: string, tankCode: string, value: number, temperature?: number | null) =>
-    `${readingType[0].toUpperCase()}${readingType.slice(1)} reading, ${tankCode}: ${formatNumber(value)} m³` +
+    `${capitalized(readingType)} reading, ${tankCode}: ${formatNumber(value)} m³` +
     (temperature != null ? ` at ${formatNumber(temperature)}°C` : ""),
   shipFigure: (value: number) => `Ship reports ${formatNumber(value)} m³`,
   checklistAnswered: () => `All ${CHECKLIST_ITEMS.length} items answered`,
