@@ -15,6 +15,8 @@
 
 [![CTOS dashboard in the live demo, showing four active transfers, three ships in port, seven of twelve tanks available and one level alarm](docs/ctos-dashboard.png)](https://ctos-eta.vercel.app)
 
+**Why CTOS exists:** one afternoon in July 2023 on a tank walkway in Jebel Ali. Two contractors had mobilised off two different drawing revisions, while the live terminal around them kept running. Built by **[Bhavik Patel (`@bhavikprit`)](https://github.com/bhavikprit)**, who was helping expand that terminal from 25,000 to 75,000 cbm.
+
 ---
 
 ## ✨ Features
