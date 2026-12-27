@@ -1,37 +1,38 @@
 import { create } from "zustand";
-
-interface User {
-  id: string;
-  name: string;
-  email: string;
-  role: string;
-  avatarUrl?: string;
-}
+import { browserStorage } from "@/lib/browserStorage";
+import type { User } from "@/lib/types";
 
 interface AuthStore {
   user: User | null;
-  token: string | null;
-  isAuthenticated: boolean;
+  /** False until the saved session has been looked up, which only the browser can do. */
+  isRestored: boolean;
+  restore: () => void;
   login: (user: User, token: string) => void;
   logout: () => void;
-  setUser: (user: User) => void;
 }
 
 export const useAuthStore = create<AuthStore>((set) => ({
   user: null,
-  token: typeof window !== "undefined" ? localStorage.getItem("ctos_token") : null,
-  isAuthenticated: typeof window !== "undefined" ? !!localStorage.getItem("ctos_token") : false,
+  isRestored: false,
+  restore: () => {
+    let user: User | null = null;
+    try {
+      if (browserStorage.get("ctos_token")) user = JSON.parse(browserStorage.get("ctos_user") ?? "null");
+    } catch {
+      // Unreadable, so sign in again.
+    }
+    set({ user, isRestored: true });
+  },
   login: (user, token) => {
-    localStorage.setItem("ctos_token", token);
-    localStorage.setItem("ctos_user", JSON.stringify(user));
-    set({ user, token, isAuthenticated: true });
+    browserStorage.set("ctos_token", token);
+    browserStorage.set("ctos_user", JSON.stringify(user));
+    set({ user, isRestored: true });
   },
   logout: () => {
-    localStorage.removeItem("ctos_token");
-    localStorage.removeItem("ctos_user");
-    set({ user: null, token: null, isAuthenticated: false });
+    browserStorage.remove("ctos_token");
+    browserStorage.remove("ctos_user");
+    set({ user: null });
   },
-  setUser: (user) => set({ user }),
 }));
 
 interface SidebarStore {

@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
+import { DemoBanner } from "@/components/layout/DemoBanner";
+import { cn } from "@/lib/utils";
 import { useAuthStore, useSidebarStore } from "@/stores";
 import Link from "next/link";
 import {
@@ -15,6 +17,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Bell,
+  Menu,
   Waves,
   User,
   FileBarChart2,
@@ -56,36 +59,42 @@ export default function DashboardLayout({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, isAuthenticated, logout } = useAuthStore();
-  const { isCollapsed, toggle } = useSidebarStore();
+  const { user, isRestored, restore, logout } = useAuthStore();
+  const sidebar = useSidebarStore();
+  // On small screens the sidebar is a menu that slides over the page, always with its labels.
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const isCollapsed = sidebar.isCollapsed && !isMenuOpen;
 
   useEffect(() => {
-    // Hydrate user from localStorage
-    if (!isAuthenticated) {
-      const storedUser = localStorage.getItem("ctos_user");
-      const storedToken = localStorage.getItem("ctos_token");
-      if (storedUser && storedToken) {
-        useAuthStore.getState().login(JSON.parse(storedUser), storedToken);
-      } else {
-        router.push("/login");
-      }
-    }
-  }, [isAuthenticated, router]);
+    if (!isRestored) restore();
+    else if (!user) router.replace("/login");
+  }, [isRestored, restore, user, router]);
 
-  const handleLogout = () => {
-    logout();
-    router.push("/login");
-  };
+  useEffect(() => setIsMenuOpen(false), [pathname]);
 
-  if (!isAuthenticated) return null;
+  useEffect(() => {
+    if (!isMenuOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => event.key === "Escape" && setIsMenuOpen(false);
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [isMenuOpen]);
+
+  if (!user) return null;
 
   return (
-    <div className="flex h-screen bg-background overflow-hidden">
+    <div className="flex h-dvh bg-background overflow-hidden print:block print:h-auto print:overflow-visible">
+      {isMenuOpen && (
+        <div className="fixed inset-0 z-30 bg-black/50 lg:hidden" onClick={() => setIsMenuOpen(false)} aria-hidden />
+      )}
+
       {/* Sidebar */}
       <aside
-        className={`${
-          isCollapsed ? "w-16" : "w-60"
-        } bg-sidebar text-sidebar-foreground flex flex-col transition-all duration-300 border-r border-white/5`}
+        className={cn(
+          "fixed inset-y-0 left-0 z-40 w-60 bg-sidebar text-sidebar-foreground flex flex-col transition-all duration-300 border-r border-white/5",
+          "lg:static lg:visible lg:translate-x-0 print:hidden",
+          isMenuOpen ? "translate-x-0" : "invisible -translate-x-full",
+          isCollapsed && "lg:w-16"
+        )}
       >
         {/* Logo */}
         <div className="flex items-center gap-3 px-4 h-14 border-b border-white/5">
@@ -103,7 +112,7 @@ export default function DashboardLayout({
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 py-3 px-2 space-y-0.5">
+        <nav className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto">
           {NAV_ITEMS.map((item) => {
             const isActive =
               pathname === item.href || pathname?.startsWith(`${item.href}/`);
@@ -129,8 +138,9 @@ export default function DashboardLayout({
 
         {/* Collapse toggle */}
         <button
-          onClick={toggle}
-          className="mx-2 mb-2 p-2 rounded-lg hover:bg-white/5 text-slate-500 hover:text-white transition-colors flex items-center justify-center"
+          onClick={sidebar.toggle}
+          aria-label={isCollapsed ? "Expand menu" : "Collapse menu"}
+          className="mx-2 mb-2 p-2 rounded-lg hover:bg-white/5 text-slate-500 hover:text-white transition-colors hidden lg:flex items-center justify-center"
         >
           {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
         </button>
@@ -143,17 +153,16 @@ export default function DashboardLayout({
             </div>
             {!isCollapsed && (
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium text-white truncate">{user?.name}</p>
-                <p className="text-xs text-slate-500 truncate">
-                  {ROLE_LABELS[user?.role || ""] || user?.role}
-                </p>
+                <p className="text-sm font-medium text-white truncate">{user.name}</p>
+                <p className="text-xs text-slate-400 truncate">{ROLE_LABELS[user.role] || user.role}</p>
               </div>
             )}
             {!isCollapsed && (
               <button
-                onClick={handleLogout}
-                className="p-1.5 rounded-md hover:bg-white/5 text-slate-500 hover:text-red-400 transition-colors"
+                onClick={logout}
+                className="p-1.5 rounded-md hover:bg-white/5 text-slate-400 hover:text-red-400 transition-colors"
                 title="Logout"
+                aria-label="Logout"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -163,10 +172,19 @@ export default function DashboardLayout({
       </aside>
 
       {/* Main content area */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden print:overflow-visible">
+        <DemoBanner />
+
         {/* Top bar */}
-        <header className="h-14 bg-white border-b border-border flex items-center justify-between px-6">
-          <div className="flex items-center gap-4">
+        <header className="h-14 flex-shrink-0 bg-white border-b border-border flex items-center justify-between px-4 sm:px-6 print:hidden">
+          <div className="flex items-center gap-3 sm:gap-4">
+            <button
+              onClick={() => setIsMenuOpen(true)}
+              aria-label="Open menu"
+              className="-ml-2 p-2 rounded-lg hover:bg-muted transition-colors lg:hidden"
+            >
+              <Menu className="w-5 h-5 text-foreground" />
+            </button>
             <h2 className="text-sm font-semibold text-foreground">
               Al Chem Terminal 1
             </h2>
@@ -175,15 +193,19 @@ export default function DashboardLayout({
             </span>
           </div>
           <div className="flex items-center gap-3">
-            <button className="relative p-2 rounded-lg hover:bg-muted transition-colors">
+            <Link
+              href="/activity"
+              title="Recent activity"
+              aria-label="Recent activity"
+              className="p-2 rounded-lg hover:bg-muted transition-colors"
+            >
               <Bell className="w-5 h-5 text-muted-foreground" />
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full" />
-            </button>
+            </Link>
           </div>
         </header>
 
         {/* Page content */}
-        <main className="flex-1 overflow-y-auto p-6">{children}</main>
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 print:overflow-visible print:p-0">{children}</main>
       </div>
     </div>
   );

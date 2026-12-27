@@ -1,331 +1,230 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { AlertTriangle, CheckCircle2, Shield } from "lucide-react";
+import { FormError, LoadState, SubPageHeader } from "@/components/common";
+import { SignaturePanel } from "@/components/transfers/SignaturePanel";
+import { Button, Input } from "@/components/ui";
+import { useHasRole, useSave, useTransfer } from "@/hooks";
 import { api } from "@/lib/api";
 import {
-  ArrowLeft,
-  Shield,
-  CheckCircle2,
-  XCircle,
-  AlertTriangle,
-  FileSignature,
-  Loader2,
-} from "lucide-react";
+  CAN_SUPERVISE,
+  LOCKED_MESSAGE,
+  involvesShip,
+  isLocked,
+  isSigned,
+  unansweredItems,
+} from "@/lib/transferRules";
+import type { Checklist, TransferDetail } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
-const SECTIONS = {
-  PART_A: "Part A — Ship/Shore Safety (Joint)",
-  PART_B: "Part B — Terminal Supplementary",
-};
+type Item = Checklist["items"][number];
 
-export default function IsgottChecklistPage() {
-  const params = useParams();
-  const router = useRouter();
-  const transferId = params.id as string;
-  const [checklist, setChecklist] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [creating, setCreating] = useState(false);
-  const [signing, setSigning] = useState(false);
+const SECTIONS = [
+  { section: "A", title: "Part A — Ship and shore, checked together" },
+  { section: "B", title: "Part B — Terminal" },
+];
 
-  useEffect(() => {
-    loadChecklist();
-  }, [transferId]);
+const ANSWERS: { status: Item["status"]; label: string; name: string; selected: string }[] = [
+  { status: "COMPLIANT", label: "Yes", name: "Yes", selected: "bg-emerald-600 text-white" },
+  { status: "NON_COMPLIANT", label: "No", name: "No", selected: "bg-red-600 text-white" },
+  { status: "NOT_APPLICABLE", label: "N/A", name: "Not applicable", selected: "bg-slate-600 text-white" },
+];
 
-  async function loadChecklist() {
-    try {
-      const data = await api.getIsgottChecklist(transferId);
-      setChecklist(data);
-    } catch {
-      setChecklist(null);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleCreate() {
-    setCreating(true);
-    try {
-      await api.createIsgottChecklist(transferId);
-      loadChecklist();
-    } catch (err: any) {
-      alert(err.message || "Failed to create checklist");
-    } finally {
-      setCreating(false);
-    }
-  }
-
-  async function handleUpdateItem(itemId: string, status: string, comment: string) {
-    if (!checklist) return;
-    try {
-      await api.updateIsgottItem(checklist.id, itemId, {
-        status,
-        comment: status === "NO" || status === "NA" ? comment : undefined,
-      });
-      loadChecklist();
-    } catch (err: any) {
-      alert(err.message || "Failed to update item");
-    }
-  }
-
-  async function handleSign() {
-    if (!checklist) return;
-    setSigning(true);
-    try {
-      await api.signIsgottChecklist(checklist.id);
-      loadChecklist();
-    } catch (err: any) {
-      alert(err.message || "Failed to sign checklist");
-    } finally {
-      setSigning(false);
-    }
-  }
-
-  if (loading) {
-    return <div className="flex items-center justify-center h-64 text-muted-foreground">Loading...</div>;
-  }
-
-  // No checklist yet — show creation button
-  if (!checklist) {
-    return (
-      <div className="max-w-2xl mx-auto space-y-6">
-        <div className="flex items-center gap-4">
-          <button onClick={() => router.back()} className="p-2 rounded-lg hover:bg-muted transition-colors">
-            <ArrowLeft className="w-5 h-5 text-muted-foreground" />
-          </button>
-          <h1 className="text-2xl font-bold text-foreground">ISGOTT Safety Checklist</h1>
-        </div>
-        <div className="bg-white rounded-xl border border-border p-12 text-center">
-          <Shield className="w-16 h-16 text-muted-foreground/20 mx-auto mb-4" />
-          <h3 className="text-lg font-semibold text-foreground mb-2">No Checklist Created</h3>
-          <p className="text-sm text-muted-foreground mb-6 max-w-md mx-auto">
-            The ISGOTT Ship/Shore Safety Checklist must be completed before transfer operations can begin.
-            This creates a checklist based on ISGOTT 7th Edition standards.
-          </p>
-          <button
-            onClick={handleCreate}
-            disabled={creating}
-            className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg font-medium hover:bg-primary/90 transition-colors disabled:opacity-50"
-          >
-            {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
-            {creating ? "Creating..." : "Create ISGOTT Checklist"}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const items = checklist.items || [];
-  const partA = items.filter((i: any) => i.section === "PART_A");
-  const partB = items.filter((i: any) => i.section === "PART_B");
-  const completedCount = items.filter((i: any) => i.status && i.status !== "PENDING").length;
-  const totalCount = items.length;
-  const allDone = completedCount === totalCount;
-  const isSigned = checklist.terminalSignedAt || checklist.vesselSignedAt;
+export default function IsgottPage() {
+  const { id } = useParams<{ id: string }>();
+  const query = useTransfer(id);
+  if (!query.data) return <LoadState what="Transfer" query={query} />;
+  const transfer = query.data;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <button onClick={() => router.back()} className="p-2 rounded-lg hover:bg-muted transition-colors">
-            <ArrowLeft className="w-5 h-5 text-muted-foreground" />
-          </button>
-          <div>
-            <h1 className="text-2xl font-bold text-foreground">ISGOTT Safety Checklist</h1>
-            <p className="text-sm text-muted-foreground mt-0.5">
-              Ship/Shore Safety Checklist — ISGOTT 7th Edition
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="text-sm text-muted-foreground">{completedCount}/{totalCount} completed</span>
-          {allDone && !isSigned && (
-            <button
-              onClick={handleSign}
-              disabled={signing}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 transition-colors disabled:opacity-50"
-            >
-              {signing ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSignature className="w-4 h-4" />}
-              {signing ? "Signing..." : "Sign Checklist"}
-            </button>
-          )}
-          {isSigned && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-full text-xs font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Signed
-            </span>
-          )}
-        </div>
-      </div>
+    <div className="max-w-4xl mx-auto space-y-6">
+      <SubPageHeader
+        title="ISGOTT Safety Checklist"
+        description={`${transfer.transferNumber} · based on the ISGOTT 7th Edition ship/shore checklist`}
+        backHref={`/transfers/${id}`}
+        backLabel="Back to transfer"
+      />
+      {transfer.isgottChecklist ? (
+        <ChecklistView checklist={transfer.isgottChecklist} transfer={transfer} />
+      ) : (
+        <NoChecklist transfer={transfer} />
+      )}
+    </div>
+  );
+}
 
-      {/* Progress bar */}
+function NoChecklist({ transfer }: { transfer: TransferDetail }) {
+  const canStart = useHasRole(CAN_SUPERVISE);
+  const start = useSave(() => api.createIsgottChecklist(transfer.id));
+  const text = !involvesShip(transfer.type)
+    ? "No ship is involved in this transfer, so there is no ship/shore checklist."
+    : isLocked(transfer.status)
+      ? LOCKED_MESSAGE
+      : "Pumping cannot start until this checklist is complete and signed by the terminal and the ship.";
+
+  return (
+    <div className="bg-white rounded-xl border border-border p-8 sm:p-12 text-center space-y-4">
+      <Shield className="w-16 h-16 text-muted-foreground/20 mx-auto" />
+      <h2 className="text-lg font-semibold text-foreground">No Checklist Yet</h2>
+      <p className="text-sm text-muted-foreground max-w-md mx-auto">{text}</p>
+      {involvesShip(transfer.type) && !isLocked(transfer.status) && canStart && (
+        <Button size="lg" onClick={() => start.mutate(undefined)} disabled={start.isPending}>
+          <Shield className="w-4 h-4 mr-2" />
+          Start Checklist
+        </Button>
+      )}
+      <FormError error={start.error} />
+    </div>
+  );
+}
+
+function ChecklistView({ checklist, transfer }: { checklist: Checklist; transfer: TransferDetail }) {
+  const canEdit = useHasRole(CAN_SUPERVISE) && !isSigned(checklist) && !isLocked(transfer.status);
+  const total = checklist.items.length;
+  const open = unansweredItems(checklist);
+  const refused = checklist.items.filter((item) => item.status === "NON_COMPLIANT").length;
+  const signedByBoth = checklist.terminalSignedAt && checklist.vesselSignedAt;
+
+  return (
+    <>
       <div className="bg-white rounded-xl border border-border p-4">
-        <div className="flex items-center justify-between mb-2">
-          <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Completion Progress</p>
-          <p className="text-sm font-bold text-foreground">{Math.round((completedCount / totalCount) * 100)}%</p>
+        <div className="flex items-center justify-between mb-2 text-sm">
+          <p className="text-muted-foreground">Answered</p>
+          <p className="font-semibold text-foreground">
+            {total - open} of {total}
+          </p>
         </div>
         <div className="h-2.5 bg-muted rounded-full overflow-hidden">
           <div
             className="h-full bg-primary rounded-full transition-all duration-500"
-            style={{ width: `${(completedCount / totalCount) * 100}%` }}
+            style={{ width: `${((total - open) / total) * 100}%` }}
           />
         </div>
       </div>
 
-      {/* Signature info */}
-      {(checklist.terminalSignedAt || checklist.vesselSignedAt) && (
-        <div className="bg-emerald-50 rounded-xl border border-emerald-200 p-4 flex items-center gap-6">
-          {checklist.terminalSignedAt && (
-            <div>
-              <p className="text-xs text-emerald-700 font-medium">Terminal Signed</p>
-              <p className="text-xs text-emerald-600">{new Date(checklist.terminalSignedAt).toLocaleString()}</p>
+      {SECTIONS.map(({ section, title }) => {
+        const items = checklist.items
+          .filter((item) => item.section === section)
+          .sort((a, b) => a.itemNumber - b.itemNumber);
+        return (
+          <section key={section} className="bg-white rounded-xl border border-border overflow-hidden">
+            <div className="px-4 sm:px-5 py-4 border-b border-border bg-muted/30">
+              <h2 className="font-semibold text-foreground">{title}</h2>
             </div>
-          )}
-          {checklist.vesselSignedAt && (
-            <div>
-              <p className="text-xs text-emerald-700 font-medium">Vessel Signed</p>
-              <p className="text-xs text-emerald-600">{new Date(checklist.vesselSignedAt).toLocaleString()}</p>
-            </div>
-          )}
-        </div>
-      )}
+            <ul className="divide-y divide-border">
+              {items.map((item) => (
+                <ChecklistItem key={item.id} item={item} checklistId={checklist.id} canEdit={canEdit} />
+              ))}
+            </ul>
+          </section>
+        );
+      })}
 
-      {/* Part A */}
-      <ChecklistSection
-        title={SECTIONS.PART_A}
-        items={partA}
-        onUpdate={handleUpdateItem}
-        signed={isSigned}
-      />
-
-      {/* Part B */}
-      <ChecklistSection
-        title={SECTIONS.PART_B}
-        items={partB}
-        onUpdate={handleUpdateItem}
-        signed={isSigned}
-      />
-    </div>
+      <section className="bg-white rounded-xl border border-border p-4 sm:p-5 space-y-4">
+        <h2 className="font-semibold text-foreground">Signatures</h2>
+        {refused > 0 && (
+          <p className="flex items-start gap-2 text-sm text-red-700">
+            <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+            {refused === 1 ? "One item is" : `${refused} items are`} not compliant. Settle this before signing.
+          </p>
+        )}
+        <SignaturePanel
+          terminal={{ name: checklist.terminalSignatory, signedAt: checklist.terminalSignedAt }}
+          vessel={{ name: checklist.vesselSignatory, signedAt: checklist.vesselSignedAt }}
+          blocker={open > 0 ? "Both sides can sign once every item is answered." : null}
+          sign={(party, name) => api.signIsgottChecklist(checklist.id, party, name)}
+        />
+        {signedByBoth && transfer.status === "AWAITING_CHECKLIST" && (
+          <div className="flex flex-wrap items-center gap-3 p-4 bg-emerald-50 border border-emerald-200 rounded-lg">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+            <p className="flex-1 text-sm text-emerald-900">Signed by both sides. The transfer can be marked ready.</p>
+            <Button asChild variant="success">
+              <Link href={`/transfers/${transfer.id}`}>Back to Transfer</Link>
+            </Button>
+          </div>
+        )}
+      </section>
+    </>
   );
 }
 
-function ChecklistSection({
-  title,
-  items,
-  onUpdate,
-  signed,
-}: {
-  title: string;
-  items: any[];
-  onUpdate: (id: string, status: string, comment: string) => void;
-  signed: boolean;
-}) {
-  return (
-    <div className="bg-white rounded-xl border border-border overflow-hidden">
-      <div className="px-5 py-4 border-b border-border bg-muted/30">
-        <h3 className="font-semibold text-foreground">{title}</h3>
-        <p className="text-xs text-muted-foreground mt-0.5">{items.length} items</p>
-      </div>
-      <div className="divide-y divide-border">
-        {items.map((item) => (
-          <ChecklistItem key={item.id} item={item} onUpdate={onUpdate} signed={signed} />
-        ))}
-      </div>
-    </div>
+function ChecklistItem({ item, checklistId, canEdit }: { item: Item; checklistId: string; canEdit: boolean }) {
+  const [comment, setComment] = useState(item.comment ?? "");
+  // "No" is only saved together with its explanation.
+  const [isExplaining, setIsExplaining] = useState(false);
+  const save = useSave(
+    (answer: { status: Item["status"]; comment?: string }) =>
+      api.updateIsgottItem(checklistId, item.id, answer),
+    () => setIsExplaining(false)
   );
-}
-
-function ChecklistItem({
-  item,
-  onUpdate,
-  signed,
-}: {
-  item: any;
-  onUpdate: (id: string, status: string, comment: string) => void;
-  signed: boolean;
-}) {
-  const [comment, setComment] = useState(item.comment || "");
-  const [showComment, setShowComment] = useState(false);
-
-  const statusColor =
-    item.status === "YES" ? "text-emerald-600" :
-    item.status === "NO" ? "text-red-500" :
-    item.status === "NA" ? "text-slate-400" :
-    "text-muted-foreground";
+  const shown = isExplaining ? "NON_COMPLIANT" : save.isPending ? save.variables.status : item.status;
+  const answer = ANSWERS.find((entry) => entry.status === item.status);
 
   return (
-    <div className="px-5 py-3">
+    <li className="px-4 sm:px-5 py-3 space-y-2">
       <div className="flex items-start justify-between gap-4">
-        <div className="flex-1">
-          <p className="text-sm text-foreground">{item.question || item.description}</p>
-          {item.comment && (
-            <p className="text-xs text-muted-foreground mt-1 italic">💬 {item.comment}</p>
-          )}
+        <div className="min-w-0">
+          <p className="text-sm text-foreground">
+            <span className="text-muted-foreground mr-1.5">{item.itemNumber}.</span>
+            {item.description}
+          </p>
+          {item.comment && !isExplaining && <p className="text-xs text-muted-foreground mt-1">{item.comment}</p>}
         </div>
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-          {!signed ? (
-            <>
+        {canEdit ? (
+          <div role="group" aria-label={item.description} className="flex items-center gap-1 flex-shrink-0">
+            {ANSWERS.map(({ status, label, name, selected }) => (
               <button
-                onClick={() => onUpdate(item.id, "YES", "")}
-                className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold transition-all ${
-                  item.status === "YES"
-                    ? "bg-emerald-100 text-emerald-700 ring-2 ring-emerald-500"
-                    : "bg-muted/50 text-muted-foreground hover:bg-emerald-50 hover:text-emerald-600"
-                }`}
+                key={status}
+                aria-label={name}
+                aria-pressed={shown === status}
+                disabled={save.isPending}
+                onClick={() => (status === "NON_COMPLIANT" ? setIsExplaining(true) : save.mutate({ status }))}
+                className={cn(
+                  "h-9 min-w-[2.5rem] px-2 rounded-lg text-xs font-semibold transition-colors",
+                  shown === status ? selected : "bg-muted text-muted-foreground hover:bg-slate-200"
+                )}
               >
-                Y
+                {label}
               </button>
-              <button
-                onClick={() => {
-                  if (item.status !== "NO") setShowComment(true);
-                  onUpdate(item.id, "NO", comment);
-                }}
-                className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold transition-all ${
-                  item.status === "NO"
-                    ? "bg-red-100 text-red-700 ring-2 ring-red-500"
-                    : "bg-muted/50 text-muted-foreground hover:bg-red-50 hover:text-red-600"
-                }`}
-              >
-                N
-              </button>
-              <button
-                onClick={() => onUpdate(item.id, "NA", "")}
-                className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold transition-all ${
-                  item.status === "NA"
-                    ? "bg-slate-200 text-slate-700 ring-2 ring-slate-400"
-                    : "bg-muted/50 text-muted-foreground hover:bg-slate-50"
-                }`}
-              >
-                —
-              </button>
-            </>
-          ) : (
-            <span className={`text-sm font-bold ${statusColor}`}>
-              {item.status === "YES" ? "✓" : item.status === "NO" ? "✗" : "—"}
-            </span>
-          )}
-        </div>
-      </div>
-      {showComment && item.status === "NO" && !signed && (
-        <div className="mt-2 flex gap-2">
-          <input
-            type="text"
-            value={comment}
-            onChange={(e) => setComment(e.target.value)}
-            placeholder="Reason for non-compliance..."
-            className="flex-1 px-3 py-1.5 rounded-lg border border-input text-xs focus:outline-none focus:ring-2 focus:ring-ring"
-          />
-          <button
-            onClick={() => {
-              onUpdate(item.id, "NO", comment);
-              setShowComment(false);
-            }}
-            className="px-3 py-1.5 bg-primary text-primary-foreground rounded-lg text-xs font-medium"
+            ))}
+          </div>
+        ) : (
+          <span
+            className={cn(
+              "text-xs font-semibold px-2 py-1 rounded-lg flex-shrink-0",
+              answer ? answer.selected : "bg-muted text-muted-foreground"
+            )}
           >
-            Save
-          </button>
-        </div>
+            {answer?.label ?? "Open"}
+          </span>
+        )}
+      </div>
+      {isExplaining && (
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            save.mutate({ status: "NON_COMPLIANT", comment });
+          }}
+        >
+          <Input
+            value={comment}
+            onChange={(event) => setComment(event.target.value)}
+            placeholder="What is wrong?"
+            aria-label="What is wrong?"
+            required
+            autoFocus
+          />
+          <Button disabled={save.isPending}>Save</Button>
+          <Button type="button" variant="ghost" onClick={() => setIsExplaining(false)}>
+            Cancel
+          </Button>
+        </form>
       )}
-    </div>
+      <FormError error={save.error} />
+    </li>
   );
 }

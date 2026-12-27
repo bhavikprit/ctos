@@ -1,4 +1,27 @@
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+import { ApiError } from "@/lib/apiError";
+import { browserStorage } from "@/lib/browserStorage";
+import { API_BASE_URL, fallBackToSampleData, isDemoMode } from "@/lib/demoMode";
+import type { SigningParty } from "@/lib/transferRules";
+import type {
+  ActivityEvent,
+  BerthSummary,
+  Certificate,
+  Checklist,
+  Page,
+  ParcelWithProduct,
+  ProductSummary,
+  TankDetail,
+  TankRecommendation,
+  TankSummary,
+  TimelineEvent,
+  Transfer,
+  TransferDetail,
+  TransferSummary,
+  User,
+  VesselCallDetail,
+  VesselCallSummary,
+} from "@/lib/types";
+import { useAuthStore } from "@/stores";
 
 type RequestOptions = {
   method?: string;
@@ -13,14 +36,18 @@ class ApiClient {
     this.baseUrl = baseUrl;
   }
 
-  private getToken(): string | null {
-    if (typeof window === "undefined") return null;
-    return localStorage.getItem("ctos_token");
-  }
-
   private async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
     const { method = "GET", body, headers = {} } = options;
-    const token = this.getToken();
+    const token = browserStorage.get("ctos_token");
+
+    if (isDemoMode()) {
+      const { answerDemoRequest } = await import("@/lib/demo/server");
+      try {
+        return (await answerDemoRequest(method, endpoint, body, token)) as T;
+      } catch (error) {
+        throw this.checkSession(error);
+      }
+    }
 
     const config: RequestInit = {
       method,
@@ -35,20 +62,32 @@ class ApiClient {
       config.body = JSON.stringify(body);
     }
 
-    const response = await fetch(`${this.baseUrl}${endpoint}`, config);
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}${endpoint}`, config);
+    } catch {
+      throw new ApiError(0, "The CTOS server did not answer. Check your connection and try again.");
+    }
 
     if (!response.ok) {
-      const error = await response.json().catch(() => ({ message: "An error occurred" }));
-      throw new Error(error.message || `HTTP ${response.status}`);
+      const error = await response.json().catch(() => ({}));
+      const message = error.message || error.error || `The server answered with an error (${response.status}).`;
+      throw this.checkSession(new ApiError(response.status, message));
     }
 
     if (response.status === 204) return {} as T;
     return response.json();
   }
 
+  /** A session the server no longer accepts ends here, which leads back to the sign-in page. */
+  private checkSession(error: unknown): unknown {
+    if (error instanceof ApiError && error.status === 401) useAuthStore.getState().logout();
+    return error;
+  }
+
   // Auth
   async login(userId: string) {
-    return this.request<{ token: string; user: any }>("/auth/login", {
+    return this.request<{ token: string; user: User }>("/auth/login", {
       method: "POST",
       body: { userId },
     });
@@ -58,22 +97,30 @@ class ApiClient {
     return this.request<{ user: any }>("/auth/me");
   }
 
-  async getUsers() {
-    return this.request<any[]>("/auth/users");
+  async getUsers(): Promise<User[]> {
+    try {
+      return await this.request<User[]>("/auth/users");
+    } catch (error) {
+      // Nobody is signed in yet, so this is the one safe moment to switch to sample data.
+      if (error instanceof ApiError && error.status === 0 && fallBackToSampleData()) {
+        return this.request<User[]>("/auth/users");
+      }
+      throw error;
+    }
   }
 
   // Vessel Calls
   async getVesselCalls(params?: Record<string, string>) {
     const query = params ? `?${new URLSearchParams(params)}` : "";
-    return this.request<{ data: any[]; total: number }>(`/vessel-calls${query}`);
+    return this.request<Page<VesselCallSummary>>(`/vessel-calls${query}`);
   }
 
   async getVesselCall(id: string) {
-    return this.request<any>(`/vessel-calls/${id}`);
+    return this.request<VesselCallDetail>(`/vessel-calls/${id}`);
   }
 
   async createVesselCall(data: any) {
-    return this.request<any>("/vessel-calls", { method: "POST", body: data });
+    return this.request<VesselCallSummary>("/vessel-calls", { method: "POST", body: data });
   }
 
   async updateVesselCall(id: string, data: any) {
@@ -90,7 +137,7 @@ class ApiClient {
   }
 
   async createParcel(vesselCallId: string, data: any) {
-    return this.request<any>(`/vessel-calls/${vesselCallId}/parcels`, { method: "POST", body: data });
+    return this.request<ParcelWithProduct>(`/vessel-calls/${vesselCallId}/parcels`, { method: "POST", body: data });
   }
 
   async updateParcel(id: string, data: any) {
@@ -100,19 +147,19 @@ class ApiClient {
   // Tanks
   async getTanks(params?: Record<string, string>) {
     const query = params ? `?${new URLSearchParams(params)}` : "";
-    return this.request<any[]>(`/tanks${query}`);
+    return this.request<TankSummary[]>(`/tanks${query}`);
   }
 
   async getTank(id: string) {
-    return this.request<any>(`/tanks/${id}`);
+    return this.request<TankDetail>(`/tanks/${id}`);
   }
 
   async recommendTanks(data: { productId: string; volume: number }) {
-    return this.request<any[]>("/tanks/recommend", { method: "POST", body: data });
+    return this.request<TankRecommendation[]>("/tanks/recommend", { method: "POST", body: data });
   }
 
   async allocateTank(parcelId: string, tankId: string) {
-    return this.request<any>(`/parcels/${parcelId}/allocate-tank`, {
+    return this.request<ParcelWithProduct>(`/parcels/${parcelId}/allocate-tank`, {
       method: "POST",
       body: { tankId },
     });
@@ -121,26 +168,31 @@ class ApiClient {
   // Transfers
   async getTransfers(params?: Record<string, string>) {
     const query = params ? `?${new URLSearchParams(params)}` : "";
-    return this.request<{ data: any[]; total: number }>(`/transfers${query}`);
+    return this.request<Page<TransferSummary>>(`/transfers${query}`);
   }
 
   async getTransfer(id: string) {
-    return this.request<any>(`/transfers/${id}`);
+    return this.request<TransferDetail>(`/transfers/${id}`);
   }
 
-  async createTransfer(data: any) {
-    return this.request<any>("/transfers", { method: "POST", body: data });
+  async createTransfer(
+    data: Pick<
+      Transfer,
+      "parcelId" | "type" | "sourceType" | "sourceId" | "destType" | "destId" | "plannedVolume"
+    >
+  ) {
+    return this.request<Transfer>("/transfers", { method: "POST", body: data });
   }
 
   async updateTransferStatus(id: string, status: string, reason?: string) {
-    return this.request<any>(`/transfers/${id}/status`, {
+    return this.request<Transfer>(`/transfers/${id}/status`, {
       method: "PUT",
       body: { status, reason },
     });
   }
 
   async emergencyStop(id: string, reason: string) {
-    return this.request<any>(`/transfers/${id}/emergency-stop`, {
+    return this.request<Transfer>(`/transfers/${id}/emergency-stop`, {
       method: "POST",
       body: { reason },
     });
@@ -156,7 +208,10 @@ class ApiClient {
   }
 
   // Ullage
-  async recordUllage(transferId: string, data: any) {
+  async recordUllage(
+    transferId: string,
+    data: { tankId: string; readingType: string; value: number; temperature: number | null }
+  ) {
     return this.request<any>(`/transfers/${transferId}/ullage`, {
       method: "POST",
       body: data,
@@ -168,7 +223,7 @@ class ApiClient {
   }
 
   // Ship Figures
-  async recordShipFigure(transferId: string, data: any) {
+  async recordShipFigure(transferId: string, data: { volume: number }) {
     return this.request<any>(`/transfers/${transferId}/ship-figures`, {
       method: "POST",
       body: data,
@@ -181,27 +236,32 @@ class ApiClient {
 
   // ISGOTT
   async getIsgottChecklist(transferId: string) {
-    return this.request<any>(`/transfers/${transferId}/isgott`);
+    return this.request<Checklist>(`/transfers/${transferId}/isgott`);
   }
 
   async createIsgottChecklist(transferId: string) {
-    return this.request<any>(`/transfers/${transferId}/isgott`, { method: "POST" });
+    return this.request<Checklist>(`/transfers/${transferId}/isgott`, { method: "POST" });
   }
 
-  async updateIsgottItem(checklistId: string, itemId: string, data: any) {
-    return this.request<any>(`/isgott/${checklistId}/items/${itemId}`, {
+  async updateIsgottItem(
+    checklistId: string,
+    itemId: string,
+    data: { status: Checklist["items"][number]["status"]; comment?: string | null }
+  ) {
+    return this.request<Checklist["items"][number]>(`/isgott/${checklistId}/items/${itemId}`, {
       method: "PUT",
       body: data,
     });
   }
 
-  async signIsgottChecklist(checklistId: string) {
-    return this.request<any>(`/isgott/${checklistId}/sign`, { method: "POST" });
+  /** The terminal signs as the person logged in. For the vessel, pass its officer's name. */
+  async signIsgottChecklist(checklistId: string, party: SigningParty, name?: string) {
+    return this.request<Checklist>(`/isgott/${checklistId}/sign`, { method: "POST", body: { party, name } });
   }
 
   // Events
   async getTransferEvents(transferId: string) {
-    return this.request<any[]>(`/transfers/${transferId}/events`);
+    return this.request<TimelineEvent[]>(`/transfers/${transferId}/events`);
   }
 
   // Communications
@@ -217,16 +277,16 @@ class ApiClient {
   }
 
   // Certificate
-  async getCertificate(transferId: string) {
-    return this.request<any>(`/transfers/${transferId}/certificate`);
-  }
-
   async generateCertificate(transferId: string) {
-    return this.request<any>(`/transfers/${transferId}/certificate`, { method: "POST" });
+    return this.request<Certificate>(`/transfers/${transferId}/certificate`, { method: "POST" });
   }
 
-  async signCertificate(certificateId: string) {
-    return this.request<any>(`/certificates/${certificateId}/sign`, { method: "POST" });
+  /** The terminal signs as the person logged in. For the vessel, pass its officer's name. */
+  async signCertificate(certificateId: string, party: SigningParty, name?: string) {
+    return this.request<Certificate>(`/certificates/${certificateId}/sign`, {
+      method: "POST",
+      body: { party, name },
+    });
   }
 
   // Transfer Closure
@@ -235,14 +295,10 @@ class ApiClient {
   }
 
   async closeTransfer(id: string) {
-    return this.request<any>(`/transfers/${id}/close`, { method: "POST" });
+    return this.request<Transfer>(`/transfers/${id}/close`, { method: "POST" });
   }
 
-  async getReconciliation(id: string) {
-    return this.request<any>(`/transfers/${id}/reconciliation`);
-  }
-
-  async explainVariance(id: string, data: any) {
+  async explainVariance(id: string, data: { category: string; explanation: string }) {
     return this.request<any>(`/transfers/${id}/variance-explain`, {
       method: "POST",
       body: data,
@@ -251,7 +307,7 @@ class ApiClient {
 
   // Products
   async getProducts() {
-    return this.request<any[]>("/products");
+    return this.request<ProductSummary[]>("/products");
   }
 
   async getProduct(id: string) {
@@ -272,7 +328,7 @@ class ApiClient {
 
   // Berths
   async getBerths() {
-    return this.request<any[]>("/berths");
+    return this.request<BerthSummary[]>("/berths");
   }
 
   async getBerth(id: string) {
@@ -282,7 +338,7 @@ class ApiClient {
   // Activity
   async getActivityLog(params?: Record<string, string>) {
     const query = params ? `?${new URLSearchParams(params)}` : "";
-    return this.request<any[]>(`/activity${query}`);
+    return this.request<ActivityEvent[]>(`/activity${query}`);
   }
 
   // Dashboard

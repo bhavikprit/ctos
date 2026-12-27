@@ -1,80 +1,78 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import Link from "next/link";
-import { api } from "@/lib/api";
 import {
-  ArrowLeft,
   Ship,
   Cylinder,
+  Truck,
   ArrowRight,
   Droplets,
   Gauge,
   Activity,
-  Zap,
   ChevronRight,
 } from "lucide-react";
+import { LoadState, SubPageHeader } from "@/components/common";
+import { TRANSFER_STATUS } from "@/components/transfers/TransferStatusBadge";
+import { useTransfer } from "@/hooks";
+import { endLabel, formatDateTime, progressPct } from "@/lib/transferDisplay";
+import { formatNumber, type TransferStatus } from "@/lib/transferRules";
+import type { TransferDetail } from "@/lib/types";
 
-const STATUS_COLORS: Record<string, { line: string; glow: string; label: string }> = {
-  PLANNED: { line: "border-slate-300", glow: "", label: "Planned" },
-  AWAITING_CHECKLIST: { line: "border-amber-400", glow: "", label: "Awaiting Checklist" },
-  READY: { line: "border-emerald-400", glow: "", label: "Ready" },
-  IN_PROGRESS: { line: "border-blue-500", glow: "shadow-blue-500/20 shadow-lg", label: "In Progress" },
-  PAUSED: { line: "border-amber-500", glow: "", label: "Paused" },
-  COMPLETING: { line: "border-teal-400", glow: "", label: "Completing" },
-  PENDING_CLOSURE: { line: "border-cyan-400", glow: "", label: "Pending Closure" },
-  COMPLETED: { line: "border-green-400", glow: "", label: "Completed" },
-  TERMINATED: { line: "border-red-500", glow: "", label: "Terminated" },
+const STATUS_COLORS: Record<TransferStatus, { line: string; glow: string }> = {
+  PLANNED: { line: "border-slate-300", glow: "" },
+  AWAITING_CHECKLIST: { line: "border-amber-400", glow: "" },
+  READY: { line: "border-emerald-400", glow: "" },
+  IN_PROGRESS: { line: "border-blue-500", glow: "shadow-blue-500/20 shadow-lg" },
+  PAUSED: { line: "border-amber-500", glow: "" },
+  COMPLETING: { line: "border-teal-400", glow: "" },
+  PENDING_CLOSURE: { line: "border-cyan-400", glow: "" },
+  COMPLETED: { line: "border-green-400", glow: "" },
+  TERMINATED: { line: "border-red-500", glow: "" },
 };
 
-export default function TransferDiagramPage() {
-  const params = useParams();
-  const router = useRouter();
-  const transferId = params.id as string;
-  const [transfer, setTransfer] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    api.getTransfer(transferId)
-      .then(setTransfer)
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, [transferId]);
-
-  if (loading) {
-    return <div className="flex items-center justify-center h-64 text-muted-foreground">Loading...</div>;
-  }
-
-  if (!transfer) {
-    return (
-      <div className="text-center py-16">
-        <p className="text-muted-foreground">Transfer not found</p>
+/** One end of the pipeline: a ship, a tank, or whatever the product leaves in. */
+function TransferEnd({ transfer, end, line }: { transfer: TransferDetail; end: "source" | "dest"; line: string }) {
+  const type = end === "source" ? transfer.sourceType : transfer.destType;
+  const berth = transfer.parcel?.vesselCall.berth;
+  const Icon = type === "vessel" ? Ship : type === "tank" ? Cylinder : Truck;
+  return (
+    <div className="w-full md:flex-1 md:max-w-[240px]">
+      <div className={`p-4 sm:p-6 rounded-xl border-2 ${line} text-center`}>
+        <div className="w-14 h-14 rounded-full bg-blue-50 flex items-center justify-center mx-auto mb-3">
+          <Icon className="w-7 h-7 text-blue-500" />
+        </div>
+        <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">
+          {end === "source" ? "Source" : "Destination"}
+        </p>
+        <p className="text-lg font-bold text-foreground">{endLabel(transfer, end)}</p>
+        {type === "vessel" && berth && <p className="text-xs text-muted-foreground mt-1">{berth.name}</p>}
       </div>
-    );
-  }
+    </div>
+  );
+}
 
-  const statusColors = STATUS_COLORS[transfer.status] || STATUS_COLORS.PLANNED;
+export default function TransferDiagramPage() {
+  const { id: transferId } = useParams<{ id: string }>();
+  const query = useTransfer(transferId);
+  if (!query.data) return <LoadState what="Transfer" query={query} />;
+  const transfer = query.data;
+
+  const statusColors = STATUS_COLORS[transfer.status];
   const isActive = transfer.status === "IN_PROGRESS";
-  const progress = transfer.plannedVolume > 0
-    ? Math.round(((transfer.actualVolume || 0) / transfer.plannedVolume) * 100)
-    : 0;
+  const progress = progressPct(transfer);
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center gap-4">
-        <button onClick={() => router.back()} className="p-2 rounded-lg hover:bg-muted transition-colors">
-          <ArrowLeft className="w-5 h-5 text-muted-foreground" />
-        </button>
-        <div>
-          <h1 className="text-2xl font-bold text-foreground">Transfer Diagram</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">{transfer.transferNumber}</p>
-        </div>
-      </div>
+      <SubPageHeader
+        title="Transfer Diagram"
+        description={transfer.transferNumber}
+        backHref={`/transfers/${transferId}`}
+        backLabel="Back to transfer"
+      />
 
       {/* Diagram visualization */}
-      <div className={`bg-white rounded-xl border-2 ${statusColors.line} ${statusColors.glow} p-8 overflow-hidden`}>
+      <div className={`bg-white rounded-xl border-2 ${statusColors.line} ${statusColors.glow} p-4 sm:p-8 overflow-hidden`}>
         {/* Flow direction bar */}
         {isActive && (
           <div className="mb-6 flex items-center gap-2">
@@ -84,27 +82,11 @@ export default function TransferDiagramPage() {
         )}
 
         {/* Main diagram: Source → Pipeline → Destination */}
-        <div className="flex items-center justify-between gap-4">
-          {/* Source */}
-          <div className="flex-1 max-w-[240px]">
-            <div className={`p-6 rounded-xl border-2 ${statusColors.line} text-center relative`}>
-              <div className="w-14 h-14 rounded-full bg-blue-50 flex items-center justify-center mx-auto mb-3">
-                {transfer.sourceType === "BERTH" || transfer.type?.includes("SHIP") ? (
-                  <Ship className="w-7 h-7 text-blue-500" />
-                ) : (
-                  <Cylinder className="w-7 h-7 text-emerald-500" />
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Source</p>
-              <p className="text-lg font-bold text-foreground">{transfer.sourceId || "Berth B1"}</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                {transfer.type?.includes("SHIP_TO") ? transfer.parcel?.vesselCall?.vesselName || "Vessel" : "Storage Tank"}
-              </p>
-            </div>
-          </div>
+        <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+          <TransferEnd transfer={transfer} end="source" line={statusColors.line} />
 
           {/* Pipeline connection */}
-          <div className="flex-1 flex flex-col items-center gap-3 min-w-[200px]">
+          <div className="w-full md:flex-1 flex flex-col items-center gap-3 md:min-w-[200px]">
             {/* Flow arrows */}
             <div className="w-full relative">
               <div className={`h-1 w-full rounded-full ${isActive ? "bg-blue-200" : "bg-muted"} relative overflow-hidden`}>
@@ -122,12 +104,14 @@ export default function TransferDiagramPage() {
               <div className="text-center p-3 bg-muted/30 rounded-lg">
                 <Gauge className="w-4 h-4 text-blue-500 mx-auto mb-1" />
                 <p className="text-xs text-muted-foreground">Flow Rate</p>
-                <p className="text-sm font-bold">{transfer.flowRateM3h || "—"} m³/h</p>
+                <p className="text-sm font-bold">
+                  {transfer.flowRateM3h ? `${formatNumber(transfer.flowRateM3h)} m³/h` : "—"}
+                </p>
               </div>
               <div className="text-center p-3 bg-muted/30 rounded-lg">
                 <Droplets className="w-4 h-4 text-emerald-500 mx-auto mb-1" />
                 <p className="text-xs text-muted-foreground">Transferred</p>
-                <p className="text-sm font-bold">{transfer.actualVolume?.toLocaleString() || "0"} m³</p>
+                <p className="text-sm font-bold">{formatNumber(transfer.actualVolume ?? 0)} m³</p>
               </div>
               <div className="text-center p-3 bg-muted/30 rounded-lg">
                 <Activity className="w-4 h-4 text-purple-500 mx-auto mb-1" />
@@ -147,52 +131,34 @@ export default function TransferDiagramPage() {
             </div>
           </div>
 
-          {/* Destination */}
-          <div className="flex-1 max-w-[240px]">
-            <div className={`p-6 rounded-xl border-2 ${statusColors.line} text-center`}>
-              <div className="w-14 h-14 rounded-full bg-emerald-50 flex items-center justify-center mx-auto mb-3">
-                {transfer.destType === "BERTH" || transfer.type?.includes("TO_SHIP") ? (
-                  <Ship className="w-7 h-7 text-blue-500" />
-                ) : (
-                  <Cylinder className="w-7 h-7 text-emerald-500" />
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Destination</p>
-              <p className="text-lg font-bold text-foreground">{transfer.destId || "Tank T103"}</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                {transfer.type?.includes("TO_SHIP") ? transfer.parcel?.vesselCall?.vesselName || "Vessel" : "Storage Tank"}
-              </p>
-            </div>
-          </div>
+          <TransferEnd transfer={transfer} end="dest" line={statusColors.line} />
         </div>
 
         {/* Transfer info bar */}
-        <div className="mt-6 pt-6 border-t border-border grid grid-cols-4 gap-4">
+        <div className="mt-6 pt-6 border-t border-border grid grid-cols-2 md:grid-cols-4 gap-4">
           <div>
             <p className="text-xs text-muted-foreground">Product</p>
             <p className="text-sm font-medium">{transfer.parcel?.product?.name || "—"}</p>
           </div>
           <div>
             <p className="text-xs text-muted-foreground">Planned Volume</p>
-            <p className="text-sm font-medium">{transfer.plannedVolume?.toLocaleString() || "—"} m³</p>
+            <p className="text-sm font-medium">{formatNumber(transfer.plannedVolume)} m³</p>
           </div>
           <div>
             <p className="text-xs text-muted-foreground">Status</p>
             <p className={`text-sm font-semibold ${
               isActive ? "text-blue-600" : transfer.status === "COMPLETED" ? "text-green-600" : "text-foreground"
-            }`}>{statusColors.label}</p>
+            }`}>{TRANSFER_STATUS[transfer.status].label}</p>
           </div>
           <div>
             <p className="text-xs text-muted-foreground">Started</p>
-            <p className="text-sm font-medium">
-              {transfer.startTime ? new Date(transfer.startTime).toLocaleString() : "—"}
-            </p>
+            <p className="text-sm font-medium">{formatDateTime(transfer.startTime)}</p>
           </div>
         </div>
       </div>
 
       {/* Quick links */}
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Link
           href={`/transfers/${transferId}`}
           className="flex items-center justify-between p-4 bg-white rounded-xl border border-border hover:shadow-md transition-all group"

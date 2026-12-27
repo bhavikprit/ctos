@@ -1,248 +1,233 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { AlertTriangle, CheckCircle2, Cylinder, FileText, Lock, Scale, Ship } from "lucide-react";
+import { FormError, LoadState, SubPageHeader } from "@/components/common";
+import { TRANSFER_STATUS } from "@/components/transfers/TransferStatusBadge";
+import { Button, Field, Select, Textarea } from "@/components/ui";
+import { useHasRole, useSave, useTransfer } from "@/hooks";
 import { api } from "@/lib/api";
+import { measured } from "@/lib/transferDisplay";
 import {
-  ArrowLeft,
-  Lock,
-  CheckCircle2,
-  AlertTriangle,
-  Scale,
-  Ship,
-  Cylinder,
-  FileText,
-  Loader2,
-} from "lucide-react";
+  CAN_SUPERVISE,
+  LOCKED_MESSAGE,
+  TOLERANCE_PCT,
+  closureBlocker,
+  finalFiguresBlocker,
+  formatNumber,
+  involvesShip,
+  isLocked,
+  reconcile,
+  statusWords,
+} from "@/lib/transferRules";
+import type { TransferDetail } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
-export default function TransferClosurePage() {
-  const params = useParams();
-  const router = useRouter();
-  const transferId = params.id as string;
-  const [transfer, setTransfer] = useState<any>(null);
-  const [variance, setVariance] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [closing, setClosing] = useState(false);
-  const [explanation, setExplanation] = useState("");
-  const [explaining, setExplaining] = useState(false);
+const CATEGORIES: Record<string, string> = {
+  METER_FAULT: "Meter fault",
+  DENSITY_DIFFERENCE: "Density difference",
+  TEMPERATURE_CORRECTION: "Temperature correction",
+  SAMPLING_DISCREPANCY: "Sampling discrepancy",
+  VESSEL_ERROR: "Vessel error",
+  OTHER: "Other",
+};
 
-  useEffect(() => {
-    loadData();
-  }, [transferId]);
-
-  async function loadData() {
-    try {
-      const [tData, vData] = await Promise.all([
-        api.getTransfer(transferId),
-        api.getVariance(transferId).catch(() => null),
-      ]);
-      setTransfer(tData);
-      setVariance(vData);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleExplainVariance(e: React.FormEvent) {
-    e.preventDefault();
-    setExplaining(true);
-    try {
-      await api.explainVariance(transferId, { explanation });
-      loadData();
-    } catch (err: any) {
-      alert(err.message || "Failed to submit explanation");
-    } finally {
-      setExplaining(false);
-    }
-  }
-
-  async function handleClose() {
-    if (!confirm("This will permanently close the transfer. All data becomes immutable. Continue?")) return;
-    setClosing(true);
-    try {
-      await api.closeTransfer(transferId);
-      router.push(`/transfers/${transferId}`);
-    } catch (err: any) {
-      alert(err.message || "Failed to close transfer");
-      setClosing(false);
-    }
-  }
-
-  if (loading) {
-    return <div className="flex items-center justify-center h-64 text-muted-foreground">Loading...</div>;
-  }
-
-  if (!transfer) {
-    return (
-      <div className="text-center py-16">
-        <p className="text-muted-foreground">Transfer not found</p>
-      </div>
-    );
-  }
-
-  const canClose = transfer.status === "PENDING_CLOSURE";
-  const varianceExceeds = variance && Math.abs(variance.percent || 0) > 0.5;
-  const varianceExplained = variance?.explained;
-  const readyToClose = canClose && (!varianceExceeds || varianceExplained);
+export default function ClosurePage() {
+  const { id } = useParams<{ id: string }>();
+  const query = useTransfer(id);
+  if (!query.data) return <LoadState what="Transfer" query={query} />;
+  const transfer = query.data;
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex items-center gap-4">
-        <button onClick={() => router.back()} className="p-2 rounded-lg hover:bg-muted transition-colors">
-          <ArrowLeft className="w-5 h-5 text-muted-foreground" />
-        </button>
-        <div>
-          <h1 className="text-2xl font-bold text-foreground">Transfer Closure</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">{transfer.transferNumber}</p>
-        </div>
-      </div>
-
-      {/* Status check */}
-      {!canClose && (
-        <div className="p-4 bg-amber-50 rounded-xl border border-amber-200">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0" />
-            <p className="text-sm text-amber-800 font-medium">
-              Transfer must be in &quot;Pending Closure&quot; status to close. Current status: {transfer.status?.replace(/_/g, " ")}
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* 3-way reconciliation */}
-      <div className="bg-white rounded-xl border border-border overflow-hidden">
-        <div className="px-5 py-4 border-b border-border bg-muted/30">
-          <h3 className="font-semibold text-foreground flex items-center gap-2">
-            <Scale className="w-4 h-4 text-blue-500" />
-            Three-Way Reconciliation
-          </h3>
-          <p className="text-xs text-muted-foreground mt-0.5">BOL vs Shore vs Ship figures</p>
-        </div>
-
-        <div className="p-5">
-          <div className="grid grid-cols-3 gap-4">
-            {/* BOL */}
-            <div className="p-4 rounded-xl border border-border text-center">
-              <div className="w-10 h-10 rounded-full bg-blue-50 flex items-center justify-center mx-auto mb-2">
-                <FileText className="w-5 h-5 text-blue-500" />
-              </div>
-              <p className="text-xs text-muted-foreground mb-1">Bill of Lading</p>
-              <p className="text-xl font-bold text-foreground">{transfer.plannedVolume?.toLocaleString() || "—"}</p>
-              <p className="text-xs text-muted-foreground">m³</p>
-            </div>
-
-            {/* Shore */}
-            <div className="p-4 rounded-xl border border-border text-center">
-              <div className="w-10 h-10 rounded-full bg-emerald-50 flex items-center justify-center mx-auto mb-2">
-                <Cylinder className="w-5 h-5 text-emerald-500" />
-              </div>
-              <p className="text-xs text-muted-foreground mb-1">Shore Tank</p>
-              <p className="text-xl font-bold text-foreground">{transfer.actualVolume?.toLocaleString() || "—"}</p>
-              <p className="text-xs text-muted-foreground">m³</p>
-            </div>
-
-            {/* Ship */}
-            <div className="p-4 rounded-xl border border-border text-center">
-              <div className="w-10 h-10 rounded-full bg-purple-50 flex items-center justify-center mx-auto mb-2">
-                <Ship className="w-5 h-5 text-purple-500" />
-              </div>
-              <p className="text-xs text-muted-foreground mb-1">Ship Figure</p>
-              <p className="text-xl font-bold text-foreground">{variance?.shipFigure?.toLocaleString() || "—"}</p>
-              <p className="text-xs text-muted-foreground">m³</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Variance */}
-      {variance && (
-        <div className={`rounded-xl border overflow-hidden ${
-          varianceExceeds && !varianceExplained
-            ? "border-amber-300 bg-amber-50"
-            : "border-border bg-white"
-        }`}>
-          <div className="p-5">
-            <h3 className="font-semibold text-foreground mb-4 flex items-center gap-2">
-              {varianceExceeds ? (
-                <AlertTriangle className="w-4 h-4 text-amber-500" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-              )}
-              Variance
-            </h3>
-            <div className="grid grid-cols-3 gap-4 mb-4">
-              <div>
-                <p className="text-xs text-muted-foreground">Absolute</p>
-                <p className="text-lg font-bold">{variance.absolute?.toFixed(2) || "—"} m³</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Percentage</p>
-                <p className={`text-lg font-bold ${varianceExceeds ? "text-amber-600" : "text-emerald-600"}`}>
-                  {variance.percent?.toFixed(3) || "—"}%
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Tolerance</p>
-                <p className="text-lg font-bold">±0.5%</p>
-              </div>
-            </div>
-
-            {/* Variance explanation form */}
-            {varianceExceeds && !varianceExplained && (
-              <form onSubmit={handleExplainVariance} className="mt-4 p-4 bg-white rounded-lg border border-amber-200">
-                <p className="text-sm font-medium text-amber-800 mb-2">
-                  ⚠️ Variance exceeds tolerance. An explanation is required before closure.
-                </p>
-                <textarea
-                  value={explanation}
-                  onChange={(e) => setExplanation(e.target.value)}
-                  rows={3}
-                  placeholder="Explain the variance (e.g., trim correction, temperature difference, ROB, clingage)..."
-                  className="w-full px-3 py-2 rounded-lg border border-input text-sm focus:outline-none focus:ring-2 focus:ring-ring resize-none mb-3"
-                  required
-                />
-                <button
-                  type="submit"
-                  disabled={explaining}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-amber-600 text-white rounded-lg text-sm font-medium hover:bg-amber-700 transition-colors disabled:opacity-50"
-                >
-                  {explaining ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-                  {explaining ? "Submitting..." : "Submit Explanation"}
-                </button>
-              </form>
-            )}
-
-            {varianceExplained && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg">
-                <p className="text-xs font-medium text-emerald-700 mb-1">Explanation Accepted</p>
-                <p className="text-sm text-emerald-600">{variance.explanation}</p>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Close button */}
-      <div className="bg-white rounded-xl border border-border p-6 text-center">
-        <Lock className="w-8 h-8 text-muted-foreground/30 mx-auto mb-3" />
-        <p className="text-sm text-muted-foreground mb-4">
-          Closing this transfer will make all data <strong>immutable</strong>. This action cannot be undone.
-        </p>
-        <button
-          onClick={handleClose}
-          disabled={!readyToClose || closing}
-          className="inline-flex items-center gap-2 px-8 py-3 bg-slate-800 text-white rounded-lg font-semibold hover:bg-slate-900 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          {closing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
-          {closing ? "Closing..." : "Close Transfer Permanently"}
-        </button>
-        {!readyToClose && canClose && varianceExceeds && !varianceExplained && (
-          <p className="text-xs text-amber-600 mt-2">Variance explanation required before closure</p>
-        )}
-      </div>
+      <SubPageHeader
+        title="Transfer Closure"
+        description={transfer.transferNumber}
+        backHref={`/transfers/${id}`}
+        backLabel="Back to transfer"
+      />
+      <Figures transfer={transfer} />
+      <Comparisons transfer={transfer} />
+      <CloseTransfer transfer={transfer} />
     </div>
+  );
+}
+
+function Figures({ transfer }: { transfer: TransferDetail }) {
+  const { facts, shoreLabel, shipLabel, shore } = measured(transfer);
+  const withShip = involvesShip(transfer.type);
+  const figures = [
+    {
+      label: withShip ? "Bill of lading" : "Planned",
+      value: transfer.plannedVolume,
+      icon: FileText,
+      color: "bg-blue-50 text-blue-500",
+    },
+    { label: shoreLabel, value: shore?.volumeM3, icon: Cylinder, color: "bg-emerald-50 text-emerald-500" },
+    ...(withShip
+      ? [{ label: shipLabel, value: facts.shipVolumeM3, icon: Ship, color: "bg-purple-50 text-purple-500" }]
+      : []),
+  ];
+
+  return (
+    <section className="bg-white rounded-xl border border-border overflow-hidden">
+      <div className="px-5 py-4 border-b border-border bg-muted/30">
+        <h2 className="font-semibold text-foreground flex items-center gap-2">
+          <Scale className="w-4 h-4 text-blue-500" />
+          {withShip ? "Three-Way Reconciliation" : "Reconciliation"}
+        </h2>
+      </div>
+      <div className={cn("p-4 sm:p-5 grid gap-3 sm:gap-4", withShip ? "grid-cols-3" : "grid-cols-2")}>
+        {figures.map(({ label, value, icon: Icon, color }) => (
+          <div key={label} className="p-3 sm:p-4 rounded-xl border border-border text-center">
+            <div className={cn("w-10 h-10 rounded-full flex items-center justify-center mx-auto mb-2", color)}>
+              <Icon className="w-5 h-5" />
+            </div>
+            <p className="text-xs text-muted-foreground mb-1">{label}</p>
+            <p className="text-lg sm:text-xl font-bold text-foreground">{value == null ? "—" : formatNumber(value)}</p>
+            <p className="text-xs text-muted-foreground">m³</p>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function Comparisons({ transfer }: { transfer: TransferDetail }) {
+  const { facts } = measured(transfer);
+  const { comparisons, worst } = reconcile(facts);
+  if (comparisons.length === 0) return null;
+  const { variance } = transfer;
+  const isExplained = worst !== null && facts.explainedPct === worst.differencePct;
+
+  return (
+    <section className="bg-white rounded-xl border border-border p-4 sm:p-5 space-y-4">
+      <div>
+        <h2 className="font-semibold text-foreground">Differences</h2>
+        <p className="text-xs text-muted-foreground mt-0.5">
+          Up to ±{TOLERANCE_PCT}% is within tolerance. Anything outside it needs an explanation.
+        </p>
+      </div>
+      <ul className="divide-y divide-border">
+        {comparisons.map(({ label, differenceM3, differencePct, withinTolerance }) => (
+          <li key={label} className="py-2.5 flex items-center justify-between gap-4 text-sm">
+            <span className="flex items-center gap-2 text-foreground">
+              {withinTolerance ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+              )}
+              {label}
+            </span>
+            <span className="text-right">
+              <span className="font-mono">{formatNumber(differenceM3)} m³</span>
+              <span className={cn("ml-3 font-semibold", withinTolerance ? "text-emerald-700" : "text-amber-700")}>
+                {differencePct}%
+              </span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {isExplained && variance && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg">
+          <p className="text-xs font-medium text-emerald-800 mb-1">Explained: {CATEGORIES[variance.category]}</p>
+          <p className="text-sm text-emerald-900">{variance.explanation}</p>
+        </div>
+      )}
+      {worst && !worst.withinTolerance && !isExplained && !finalFiguresBlocker(facts) && !isLocked(transfer.status) && (
+        <ExplainForm transfer={transfer} />
+      )}
+    </section>
+  );
+}
+
+function ExplainForm({ transfer }: { transfer: TransferDetail }) {
+  const canExplain = useHasRole(CAN_SUPERVISE);
+  const [category, setCategory] = useState("");
+  const [explanation, setExplanation] = useState("");
+  const save = useSave(() => api.explainVariance(transfer.id, { category, explanation }));
+  if (!canExplain) return null;
+
+  return (
+    <form
+      className="p-4 bg-amber-50 rounded-lg border border-amber-200 space-y-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        save.mutate(undefined);
+      }}
+    >
+      <p className="text-sm font-medium text-amber-900">Explain the difference before closing.</p>
+      <Field label="Cause">
+        <Select value={category} onChange={(event) => setCategory(event.target.value)} required>
+          <option value="" disabled>
+            Choose a cause
+          </option>
+          {Object.entries(CATEGORIES).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label="Explanation">
+        <Textarea
+          rows={3}
+          value={explanation}
+          onChange={(event) => setExplanation(event.target.value)}
+          placeholder="For example: product left in the ship's tanks, or a trim correction"
+          required
+        />
+      </Field>
+      <Button disabled={save.isPending}>Save Explanation</Button>
+      <FormError error={save.error} />
+    </form>
+  );
+}
+
+function CloseTransfer({ transfer }: { transfer: TransferDetail }) {
+  const canClose = useHasRole(CAN_SUPERVISE);
+  const close = useSave(() => api.closeTransfer(transfer.id));
+  const { facts } = measured(transfer);
+
+  if (isLocked(transfer.status)) {
+    return (
+      <section className="bg-emerald-50 rounded-xl border border-emerald-200 p-6 text-center space-y-3">
+        <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
+        <p className="text-sm font-medium text-emerald-900">
+          {TRANSFER_STATUS[transfer.status].label}. {LOCKED_MESSAGE}
+        </p>
+        {transfer.status === "COMPLETED" && (
+          <Button asChild variant="outline">
+            <Link href={`/transfers/${transfer.id}/certificate`}>Quantity Certificate</Link>
+          </Button>
+        )}
+      </section>
+    );
+  }
+
+  const blocker =
+    transfer.status === "PENDING_CLOSURE"
+      ? closureBlocker(facts)
+      : `This transfer is ${statusWords(transfer.status)}. It can be closed once it has been submitted for closure.`;
+
+  return (
+    <section className="bg-white rounded-xl border border-border p-6 text-center space-y-4">
+      <Lock className="w-8 h-8 text-muted-foreground/30 mx-auto" />
+      <p className="text-sm text-muted-foreground">
+        Closing locks the readings, figures and checklist for good. A quantity certificate can still be signed.
+      </p>
+      <Button size="lg" onClick={() => close.mutate(undefined)} disabled={Boolean(blocker) || !canClose || close.isPending}>
+        <Lock className="w-4 h-4 mr-2" />
+        Close Transfer Permanently
+      </Button>
+      {blocker ? (
+        <p className="text-sm text-amber-800">{blocker}</p>
+      ) : (
+        !canClose && <p className="text-sm text-muted-foreground">Only a manager can close a transfer.</p>
+      )}
+      <FormError error={close.error} />
+    </section>
   );
 }

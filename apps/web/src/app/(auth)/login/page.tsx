@@ -1,7 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
+import { api } from "@/lib/api";
+import { useDemoMode } from "@/lib/demoMode";
+import type { User } from "@/lib/types";
 import { useAuthStore } from "@/stores";
 import {
   Ship,
@@ -13,19 +16,10 @@ import {
   Loader2,
   ChevronRight,
   Waves,
+  type LucideIcon,
 } from "lucide-react";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
-
-interface UserCard {
-  id: string;
-  name: string;
-  email: string;
-  role: string;
-  avatarUrl?: string;
-}
-
-const ROLE_CONFIG: Record<string, { icon: any; color: string; bg: string; label: string; description: string }> = {
+const ROLE_CONFIG: Record<string, { icon: LucideIcon; color: string; bg: string; label: string; description: string }> = {
   ADMIN: {
     icon: Shield,
     color: "text-red-400",
@@ -70,68 +64,22 @@ const ROLE_CONFIG: Record<string, { icon: any; color: string; bg: string; label:
   },
 };
 
-const FALLBACK_USERS: UserCard[] = [
-  { id: "u1", name: "Sarah Chen", email: "admin@ctos.dev", role: "ADMIN" },
-  { id: "u2", name: "James Morrison", email: "terminal.mgr@ctos.dev", role: "TERMINAL_MANAGER" },
-  { id: "u3", name: "Maria Santos", email: "ops.mgr@ctos.dev", role: "OPERATIONS_MANAGER" },
-  { id: "u4", name: "David Kim", email: "planner@ctos.dev", role: "PLANNER" },
-  { id: "u5", name: "Alex Thompson", email: "field.ops@ctos.dev", role: "FIELD_OPERATOR" },
-  { id: "u6", name: "Rachel Green", email: "viewer@ctos.dev", role: "VIEWER" },
-];
-
 export default function LoginPage() {
   const router = useRouter();
-  const { login } = useAuthStore();
-  const [users, setUsers] = useState<UserCard[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loggingIn, setLoggingIn] = useState<string | null>(null);
-  const [isOffline, setIsOffline] = useState(false);
+  const queryClient = useQueryClient();
+  const login = useAuthStore((state) => state.login);
+  const users = useQuery({ queryKey: ["users"], queryFn: () => api.getUsers() });
+  const isDemo = useDemoMode();
 
-  useEffect(() => {
-    fetch(`${API_URL}/auth/users`)
-      .then((res) => res.json())
-      .then((data) => {
-        setUsers(Array.isArray(data) ? data : FALLBACK_USERS);
-        setLoading(false);
-      })
-      .catch(() => {
-        setUsers(FALLBACK_USERS);
-        setIsOffline(true);
-        setLoading(false);
-      });
-  }, []);
-
-  const handleLogin = async (user: UserCard) => {
-    setLoggingIn(user.id);
-    try {
-      if (isOffline) {
-        // Client-side login for demo/offline mode
-        const fakeToken = `demo-token-${user.id}`;
-        login({ id: user.id, name: user.name, email: user.email, role: user.role }, fakeToken);
-        localStorage.setItem("ctos_user", JSON.stringify({ id: user.id, name: user.name, email: user.email, role: user.role }));
-        localStorage.setItem("ctos_token", fakeToken);
-        router.push("/dashboard");
-        return;
-      }
-      const res = await fetch(`${API_URL}/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: user.id }),
-      });
-      const data = await res.json();
-      login(data.user, data.token);
-      localStorage.setItem("ctos_user", JSON.stringify(data.user));
-      localStorage.setItem("ctos_token", data.token);
+  const signIn = useMutation({
+    mutationFn: (user: User) => api.login(user.id),
+    onSuccess: ({ user, token }) => {
+      queryClient.clear(); // The previous person may have been allowed to see other records.
+      login(user, token);
       router.push("/dashboard");
-    } catch (error) {
-      // Fall back to offline login if API fails
-      const fakeToken = `demo-token-${user.id}`;
-      login({ id: user.id, name: user.name, email: user.email, role: user.role }, fakeToken);
-      localStorage.setItem("ctos_user", JSON.stringify({ id: user.id, name: user.name, email: user.email, role: user.role }));
-      localStorage.setItem("ctos_token", fakeToken);
-      router.push("/dashboard");
-    }
-  };
+    },
+  });
+  const signingIn = signIn.isPending || signIn.isSuccess ? signIn.variables?.id : undefined;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-blue-950 flex flex-col items-center justify-center p-4 relative overflow-hidden">
@@ -154,31 +102,46 @@ export default function LoginPage() {
           </div>
         </div>
         <h2 className="text-xl text-slate-300 font-medium mt-2">Select your role to continue</h2>
-        <p className="text-sm text-slate-500 mt-1">Choose a user profile to explore the system</p>
+        <p className="text-sm text-slate-400 mt-1">Choose a user profile to explore the system</p>
+        {isDemo && (
+          <p className="text-sm text-blue-200 mt-4 max-w-md mx-auto">
+            This demo uses made-up data. Everything you change stays in your browser.
+          </p>
+        )}
       </div>
 
       {/* User cards */}
       <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 max-w-4xl w-full">
-        {loading ? (
+        {users.isPending ? (
           <div className="col-span-full flex items-center justify-center py-16">
             <Loader2 className="w-8 h-8 text-blue-400 animate-spin" />
           </div>
-        ) : users.length === 0 ? (
+        ) : users.isError ? (
+          <div role="alert" className="col-span-full text-center py-16">
+            <p className="text-slate-300">{users.error.message}</p>
+            <button
+              onClick={() => users.refetch()}
+              className="mt-4 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-500 transition-colors"
+            >
+              Try again
+            </button>
+          </div>
+        ) : users.data.length === 0 ? (
           <div className="col-span-full text-center py-16">
             <p className="text-slate-400 text-lg">No users found.</p>
             <p className="text-slate-500 text-sm mt-1">Run the seed script to create demo users.</p>
           </div>
         ) : (
-          users.map((user) => {
+          users.data.map((user) => {
             const config = ROLE_CONFIG[user.role] || ROLE_CONFIG.VIEWER;
             const Icon = config.icon;
-            const isActive = loggingIn === user.id;
+            const isActive = signingIn === user.id;
 
             return (
               <button
                 key={user.id}
-                onClick={() => handleLogin(user)}
-                disabled={loggingIn !== null}
+                onClick={() => signIn.mutate(user)}
+                disabled={signingIn !== undefined}
                 className={`group relative flex flex-col p-5 rounded-xl border backdrop-blur-sm transition-all duration-300 text-left ${config.bg} ${
                   isActive ? "scale-[0.98] opacity-80" : "hover:scale-[1.02] hover:shadow-lg"
                 } disabled:cursor-not-allowed`}
@@ -195,17 +158,23 @@ export default function LoginPage() {
                 </div>
                 <h3 className="text-white font-semibold text-base">{user.name}</h3>
                 <p className={`text-sm font-medium ${config.color} mt-0.5`}>{config.label}</p>
-                <p className="text-xs text-slate-500 mt-2">{config.description}</p>
-                <p className="text-xs text-slate-600 mt-1 font-mono">{user.email}</p>
+                <p className="text-xs text-slate-400 mt-2">{config.description}</p>
+                <p className="text-xs text-slate-500 mt-1 font-mono">{user.email}</p>
               </button>
             );
           })
         )}
       </div>
 
+      {signIn.isError && (
+        <p role="alert" className="relative z-10 mt-6 text-sm text-red-300">
+          {signIn.error.message}
+        </p>
+      )}
+
       {/* Footer */}
       <div className="relative z-10 mt-10 text-center">
-        <p className="text-xs text-slate-600">
+        <p className="text-xs text-slate-500">
           CTOS v0.1.0 — Open Source Chemical Terminal Operating System
         </p>
       </div>
