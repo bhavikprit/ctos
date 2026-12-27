@@ -11,6 +11,10 @@
 
 **CTOS** is an open-source Chemical Terminal Operating System for managing chemical shipment transfers — from pre-arrival planning through live execution, reconciliation, and closure. Built for terminal operators, vessel agents, and operations teams who handle bulk liquid chemical movements.
 
+> **🚀 Live Interactive Demo (No Sign-Up Required):** **[ctos-eta.vercel.app](https://ctos-eta.vercel.app)** — Pick an operator role and walk through a vessel call, tank transfer, ISGOTT ship/shore safety checklist, and three-way reconciliation. It runs on made-up data in your browser, so change anything you like.
+
+[![CTOS dashboard in the live demo, showing four active transfers, three ships in port, seven of twelve tanks available and one level alarm](docs/ctos-dashboard.png)](https://ctos-eta.vercel.app)
+
 ---
 
 ## ✨ Features
