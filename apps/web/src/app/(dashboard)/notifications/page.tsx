@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { PreviewNotice } from "@/components/common";
 import {
   Bell,
   AlertTriangle,
@@ -125,7 +126,7 @@ export default function NotificationsPage() {
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-foreground">Notifications</h1>
           <p className="text-sm text-muted-foreground mt-0.5">
@@ -162,6 +163,8 @@ export default function NotificationsPage() {
           )}
         </div>
       </div>
+
+      <PreviewNotice>Notifications are not connected yet: these are examples.</PreviewNotice>
 
       {/* Notifications list */}
       <div className="bg-white rounded-xl border border-border overflow-hidden divide-y divide-border">

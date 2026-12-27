@@ -67,7 +67,7 @@ export function EventList({ events }: { events: (TimelineEvent | ActivityEvent)[
               <p className="text-sm font-medium text-foreground">
                 <span className="inline-block first-letter:uppercase">{statusWords(event.eventType)}</span>
                 {"transfer" in event && (
-                  <Link href={`/transfers/${event.transfer.id}`} className="ml-2 font-normal text-primary hover:underline">
+                  <Link href={`/transfers/${event.transfer.id}`} className="ml-2 font-normal text-primary hover:underline whitespace-nowrap">
                     {event.transfer.transferNumber}
                   </Link>
                 )}

@@ -1,6 +1,7 @@
 import { ApiError } from "@/lib/apiError";
 import { DEMO_TOKEN_PREFIX } from "@/lib/demoMode";
 import {
+  CAN_MANAGE,
   CAN_OPERATE,
   CAN_PLAN,
   CAN_SUPERVISE,
@@ -34,6 +35,7 @@ import {
 } from "@/lib/transferRules";
 import type {
   ActivityEvent,
+  Berth,
   BerthSummary,
   Certificate,
   Checklist,
@@ -41,21 +43,27 @@ import type {
   Page,
   Parcel,
   ParcelWithProduct,
+  Pipeline,
   ProductSummary,
+  Pump,
   TankDetail,
   TankRecommendation,
   TankSummary,
+  Terminal,
+  TerminalDetail,
+  TerminalSummary,
   TimelineEvent,
   Transfer,
   TransferDetail,
   TransferSummary,
   User,
   UserRef,
+  Valve,
   VesselCall,
   VesselCallDetail,
   VesselCallSummary,
 } from "@/lib/types";
-import type { DemoData, DemoTank } from "./sampleData";
+import { HOME_TERMINAL_ID, type DemoData, type DemoTank } from "./sampleData";
 import { loadData, saveData } from "./store";
 
 /**
@@ -153,6 +161,9 @@ const now = () => new Date().toISOString();
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
 const newestFirst = (a: { timestamp: string }, b: { timestamp: string }) => b.timestamp.localeCompare(a.timestamp);
 
+/** The demo's users all work at the same terminal and only see what is there. */
+const isAtHome = (asset: { terminalId: string }) => asset.terminalId === HOME_TERMINAL_ID;
+
 // ─── Joining records together ──────────────────────────────────────────
 
 function userRef(data: DemoData, id: string | null): UserRef | null {
@@ -199,6 +210,29 @@ function transferSummary(data: DemoData, transfer: Transfer): TransferSummary {
     parcel: parcel
       ? { ...withProduct(data, parcel), vesselCall: find(data.vesselCalls, parcel.vesselCallId, "Vessel call") }
       : null,
+  };
+}
+
+function terminalDetail(data: DemoData, terminal: Terminal): TerminalDetail {
+  const here = <T extends { terminalId: string; code: string }>(assets: T[]) =>
+    assets.filter((asset) => asset.terminalId === terminal.id).sort((a, b) => a.code.localeCompare(b.code));
+  const assets = {
+    tanks: here(data.tanks),
+    berths: here(data.berths),
+    pipelines: here(data.pipelines),
+    pumps: here(data.pumps),
+    valves: here(data.valves),
+  };
+  return {
+    ...terminal,
+    ...assets,
+    _count: {
+      tanks: assets.tanks.length,
+      berths: assets.berths.length,
+      pipelines: assets.pipelines.length,
+      pumps: assets.pumps.length,
+      valves: assets.valves.length,
+    },
   };
 }
 
@@ -287,12 +321,8 @@ function applyStatus(data: DemoData, transfer: Transfer, status: TransferStatus)
 function refreshCertificate(data: DemoData, transfer: Transfer) {
   const certificate = data.certificates.find((entry) => entry.transferId === transfer.id);
   if (!certificate) return;
-  const figures = certificateFigures(factsOf(data, transfer), transferSummary(data, transfer).parcel?.product);
-  if (figures.problem === null) {
-    certificate.grossVolumeM3 = figures.grossVolumeM3;
-    certificate.netVolume15C = figures.netVolume15C;
-    certificate.temperatureC = figures.temperatureC;
-  }
+  const result = certificateFigures(factsOf(data, transfer), transferSummary(data, transfer).parcel?.product);
+  if (result.problem === null) Object.assign(certificate, result.figures);
 }
 
 function refuseIfCertified(data: DemoData, transfer: Transfer) {
@@ -311,6 +341,29 @@ function signature(user: User, body: Record<string, unknown>): { party: SigningP
   const name = text(body.name);
   if (!name) throw new ApiError(400, "Enter the name of the ship's officer.");
   return { party: "vessel", name };
+}
+
+// ─── Changing a terminal ───────────────────────────────────────────────
+
+function terminalFields(body: Record<string, unknown>) {
+  const name = text(body.name);
+  const code = text(body.code);
+  if (!name || !code) throw new ApiError(400, "Enter a name and a code.");
+  return { name, code };
+}
+
+/** The name, code and terminal every piece of equipment has. A code is used once per terminal. */
+function newAsset(data: DemoData, list: { code: string; terminalId: string }[], request: DemoRequest) {
+  const terminal = find(data.terminals, request.ids[0], "Terminal");
+  const fields = terminalFields(request.body);
+  const isTaken = list.some((asset) => asset.terminalId === terminal.id && asset.code === fields.code);
+  refuseIf(isTaken && `${fields.code} is already used at this terminal.`, 409);
+  return { id: newId(), terminalId: terminal.id, ...fields };
+}
+
+function positive(value: unknown, what: string): number {
+  refuseIf(positiveNumberProblem(value, what));
+  return value as number;
 }
 
 // ─── The requests ──────────────────────────────────────────────────────
@@ -448,7 +501,7 @@ const ROUTES: Route[] = [
   {
     method: "GET",
     path: "/tanks",
-    answer: ({ data }) => data.tanks.map((tank) => tankSummary(data, tank)),
+    answer: ({ data }) => data.tanks.filter(isAtHome).map((tank) => tankSummary(data, tank)),
   },
   {
     method: "GET",
@@ -466,6 +519,7 @@ const ROUTES: Route[] = [
     answer: ({ data, body }): TankRecommendation[] => {
       const volume = Number(body.volume);
       return data.tanks
+        .filter(isAtHome)
         .filter((tank) => tank.status === "AVAILABLE" && tank.productIds.includes(String(body.productId)))
         .map((entry) => {
           const tank = tankSummary(data, entry);
@@ -496,12 +550,133 @@ const ROUTES: Route[] = [
     method: "GET",
     path: "/berths",
     answer: ({ data }): BerthSummary[] =>
-      data.berths.map((berth) => {
+      data.berths.filter(isAtHome).map((berth) => {
         const call = data.vesselCalls.find(
           (entry) => entry.berthId === berth.id && ["ARRIVED", "BERTHED", "OPERATIONS"].includes(entry.status)
         );
         return { ...berth, currentVessel: call ?? null, isOccupied: call !== undefined };
       }),
+  },
+
+  // Terminals and what stands on them
+  {
+    method: "GET",
+    path: "/terminals",
+    answer: ({ data }): TerminalSummary[] =>
+      data.terminals.map((terminal) => ({ ...terminal, _count: terminalDetail(data, terminal)._count })),
+  },
+  {
+    method: "POST",
+    path: "/terminals",
+    roles: CAN_MANAGE,
+    answer: ({ data, body }) => {
+      const fields = terminalFields(body);
+      refuseIf(data.terminals.some((entry) => entry.code === fields.code) && `${fields.code} is already in use.`, 409);
+      const terminal: Terminal = {
+        id: newId(),
+        ...fields,
+        location: text(body.location),
+        description: text(body.description),
+      };
+      data.terminals.push(terminal);
+      return terminal;
+    },
+  },
+  {
+    method: "GET",
+    path: "/terminals/:id",
+    answer: ({ data, ids }) => terminalDetail(data, find(data.terminals, ids[0], "Terminal")),
+  },
+  {
+    method: "PATCH",
+    path: "/terminals/:id",
+    roles: CAN_MANAGE,
+    answer: ({ data, ids, body }) => {
+      const terminal = find(data.terminals, ids[0], "Terminal");
+      const fields = terminalFields(body);
+      const isTaken = data.terminals.some((entry) => entry.id !== terminal.id && entry.code === fields.code);
+      refuseIf(isTaken && `${fields.code} is already in use.`, 409);
+      return Object.assign(terminal, fields, { location: text(body.location), description: text(body.description) });
+    },
+  },
+  {
+    method: "POST",
+    path: "/terminals/:id/tanks",
+    roles: CAN_MANAGE,
+    answer: (request) => {
+      const { data, body } = request;
+      const tank: DemoTank = {
+        ...newAsset(data, data.tanks, request),
+        capacityM3: positive(body.capacityM3, "a capacity"),
+        currentLevelM3: 0,
+        status: "AVAILABLE",
+        tankType: text(body.tankType),
+        heated: body.heated === true,
+        temperatureC: null,
+        hlaM3: positive(body.hlaM3, "the high level alarm"),
+        hhlaM3: positive(body.hhlaM3, "the high-high level alarm"),
+        productIds: [],
+      };
+      data.tanks.push(tank);
+      return tank;
+    },
+  },
+  {
+    method: "POST",
+    path: "/terminals/:id/pipelines",
+    roles: CAN_MANAGE,
+    answer: (request) => {
+      const { data, body } = request;
+      const pipeline: Pipeline = {
+        ...newAsset(data, data.pipelines, request),
+        diameterMm: positive(body.diameterMm, "a diameter"),
+        lengthM: positive(body.lengthM, "a length"),
+        maxFlowRate: positive(body.maxFlowRate, "a maximum flow"),
+      };
+      data.pipelines.push(pipeline);
+      return pipeline;
+    },
+  },
+  {
+    method: "POST",
+    path: "/terminals/:id/berths",
+    roles: CAN_MANAGE,
+    answer: (request) => {
+      const { data, body } = request;
+      const berth: Berth = {
+        ...newAsset(data, data.berths, request),
+        maxLOA: positive(body.maxLOA, "a maximum length"),
+        maxDraft: positive(body.maxDraft, "a maximum draft"),
+      };
+      data.berths.push(berth);
+      return berth;
+    },
+  },
+  {
+    method: "POST",
+    path: "/terminals/:id/pumps",
+    roles: CAN_MANAGE,
+    answer: (request) => {
+      const { data, body } = request;
+      const pump: Pump = {
+        ...newAsset(data, data.pumps, request),
+        status: "STOPPED",
+        maxFlowRate: positive(body.maxFlowRate, "a maximum flow"),
+      };
+      data.pumps.push(pump);
+      return pump;
+    },
+  },
+  {
+    method: "POST",
+    path: "/terminals/:id/valves",
+    roles: CAN_MANAGE,
+    answer: (request) => {
+      const { data } = request;
+      const valve: Valve = { ...newAsset(data, data.valves, request), state: "CLOSED" };
+      data.valves.push(valve);
+      return valve;
+    },
   },
 
   // Transfers
@@ -804,16 +979,12 @@ const ROUTES: Route[] = [
           "This transfer already has a quantity certificate.",
         409
       );
-      const product = transferSummary(data, transfer).parcel?.product;
-      const figures = certificateFigures(factsOf(data, transfer), product);
-      if (figures.problem !== null) throw new ApiError(409, figures.problem);
+      const result = certificateFigures(factsOf(data, transfer), transferSummary(data, transfer).parcel?.product);
+      if (result.problem !== null) throw new ApiError(409, result.problem);
       const certificate: Certificate = {
         id: newId(),
         transferId: transfer.id,
-        grossVolumeM3: figures.grossVolumeM3,
-        netVolume15C: figures.netVolume15C,
-        temperatureC: figures.temperatureC,
-        density: product!.density,
+        ...result.figures,
         terminalSignatory: null,
         vesselSignatory: null,
         signedAt: null,

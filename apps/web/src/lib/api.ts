@@ -13,6 +13,9 @@ import type {
   TankDetail,
   TankRecommendation,
   TankSummary,
+  Terminal,
+  TerminalDetail,
+  TerminalSummary,
   TimelineEvent,
   Transfer,
   TransferDetail,
@@ -370,44 +373,32 @@ class ApiClient {
 
   // Terminals
   async getTerminals() {
-    return this.request<any[]>("/terminals");
+    return this.request<TerminalSummary[]>("/terminals");
   }
 
   async getTerminal(id: string) {
-    return this.request<any>(`/terminals/${id}`);
+    return this.request<TerminalDetail>(`/terminals/${id}`);
   }
 
-  async createTerminal(data: any) {
-    return this.request<any>("/terminals", { method: "POST", body: data });
+  async createTerminal(data: Record<string, unknown>) {
+    return this.request<Terminal>("/terminals", { method: "POST", body: data });
   }
 
-  async updateTerminal(id: string, data: any) {
-    return this.request<any>(`/terminals/${id}`, { method: "PATCH", body: data });
+  async updateTerminal(id: string, data: Record<string, unknown>) {
+    return this.request<Terminal>(`/terminals/${id}`, { method: "PATCH", body: data });
   }
 
   async deleteTerminal(id: string) {
     return this.request<void>(`/terminals/${id}`, { method: "DELETE" });
   }
 
-  // Terminal infrastructure
-  async addTankToTerminal(terminalId: string, data: any) {
-    return this.request<any>(`/terminals/${terminalId}/tanks`, { method: "POST", body: data });
-  }
-
-  async addPipelineToTerminal(terminalId: string, data: any) {
-    return this.request<any>(`/terminals/${terminalId}/pipelines`, { method: "POST", body: data });
-  }
-
-  async addBerthToTerminal(terminalId: string, data: any) {
-    return this.request<any>(`/terminals/${terminalId}/berths`, { method: "POST", body: data });
-  }
-
-  async addPumpToTerminal(terminalId: string, data: any) {
-    return this.request<any>(`/terminals/${terminalId}/pumps`, { method: "POST", body: data });
-  }
-
-  async addValveToTerminal(terminalId: string, data: any) {
-    return this.request<any>(`/terminals/${terminalId}/valves`, { method: "POST", body: data });
+  /** Adds a tank, berth, pipeline, pump or valve to a terminal. */
+  async addToTerminal(
+    terminalId: string,
+    kind: "tanks" | "berths" | "pipelines" | "pumps" | "valves",
+    data: Record<string, unknown>
+  ) {
+    return this.request<unknown>(`/terminals/${terminalId}/${kind}`, { method: "POST", body: data });
   }
 }
 

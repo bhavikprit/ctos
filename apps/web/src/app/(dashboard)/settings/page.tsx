@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { useAuthStore } from "@/stores";
+import { PreviewNotice } from "@/components/common";
+import { useUsers } from "@/hooks";
+import { statusWords } from "@/lib/transferRules";
 import {
   Settings as SettingsIcon,
   Building2,
@@ -27,7 +29,6 @@ const TABS = [
 
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState("terminal");
-  const user = useAuthStore((s) => s.user);
 
   return (
     <div className="space-y-6">
@@ -36,10 +37,12 @@ export default function SettingsPage() {
         <p className="text-sm text-muted-foreground mt-0.5">Configure your terminal and application preferences</p>
       </div>
 
-      <div className="flex gap-6">
+      <PreviewNotice>Settings are not connected yet: changes on this page are not saved.</PreviewNotice>
+
+      <div className="flex flex-col md:flex-row gap-6">
         {/* Sidebar */}
-        <div className="w-56 flex-shrink-0">
-          <nav className="space-y-0.5">
+        <div className="md:w-56 flex-shrink-0">
+          <nav className="grid grid-cols-2 md:grid-cols-1 gap-0.5">
             {TABS.map((tab) => {
               const Icon = tab.icon;
               return (
@@ -85,7 +88,7 @@ function TerminalSettings() {
             <label className="block text-sm font-medium text-foreground mb-1.5">Terminal Name</label>
             <input
               type="text"
-              defaultValue="Jurong Island Chemical Terminal"
+              defaultValue="Al Chem Terminal 1"
               className="w-full px-3 py-2.5 rounded-lg border border-input text-sm focus:outline-none focus:ring-2 focus:ring-ring"
             />
           </div>
@@ -94,7 +97,7 @@ function TerminalSettings() {
               <label className="block text-sm font-medium text-foreground mb-1.5">Terminal Code</label>
               <input
                 type="text"
-                defaultValue="JICT"
+                defaultValue="ALC-T1"
                 className="w-full px-3 py-2.5 rounded-lg border border-input text-sm focus:outline-none focus:ring-2 focus:ring-ring"
               />
             </div>
@@ -112,7 +115,7 @@ function TerminalSettings() {
             <label className="block text-sm font-medium text-foreground mb-1.5">Location</label>
             <input
               type="text"
-              defaultValue="Jurong Island, Singapore"
+              defaultValue="Industrial Zone A, Port Area"
               className="w-full px-3 py-2.5 rounded-lg border border-input text-sm focus:outline-none focus:ring-2 focus:ring-ring"
             />
           </div>
@@ -188,14 +191,7 @@ function TerminalSettings() {
 }
 
 function UsersSettings() {
-  const users = [
-    { name: "Admin User", email: "admin@jict.com", role: "ADMIN", active: true },
-    { name: "Sarah Chen", email: "sarah@jict.com", role: "TERMINAL_MANAGER", active: true },
-    { name: "John Ops", email: "john@jict.com", role: "OPERATIONS_MANAGER", active: true },
-    { name: "Mike Plan", email: "mike@jict.com", role: "PLANNER", active: true },
-    { name: "Alex Field", email: "alex@jict.com", role: "FIELD_OPERATOR", active: true },
-    { name: "View Only", email: "viewer@jict.com", role: "VIEWER", active: true },
-  ];
+  const users = useUsers();
 
   const ROLE_COLORS: Record<string, string> = {
     ADMIN: "bg-red-50 text-red-700",
@@ -218,8 +214,8 @@ function UsersSettings() {
         </button>
       </div>
       <div className="divide-y divide-border">
-        {users.map((u) => (
-          <div key={u.email} className="px-5 py-3 flex items-center justify-between hover:bg-muted/30 transition-colors">
+        {users.data?.map((u) => (
+          <div key={u.id} className="px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center">
                 <User className="w-4 h-4 text-primary" />
@@ -229,12 +225,9 @@ function UsersSettings() {
                 <p className="text-xs text-muted-foreground">{u.email}</p>
               </div>
             </div>
-            <div className="flex items-center gap-3">
-              <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${ROLE_COLORS[u.role] || ""}`}>
-                {u.role.replace(/_/g, " ")}
-              </span>
-              <div className={`w-2 h-2 rounded-full ${u.active ? "bg-emerald-500" : "bg-slate-300"}`} />
-            </div>
+            <span className={`px-2.5 py-1 rounded-full text-xs font-medium first-letter:uppercase ${ROLE_COLORS[u.role] || ""}`}>
+              {statusWords(u.role)}
+            </span>
           </div>
         ))}
       </div>

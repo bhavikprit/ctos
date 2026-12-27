@@ -9,7 +9,7 @@ import { TRANSFER_STATUS, TransferStatusBadge } from "@/components/transfers/Tra
 import { Button } from "@/components/ui";
 import { useHasRole, useTransfers } from "@/hooks";
 import { TRANSFER_TYPES, progressPct } from "@/lib/transferDisplay";
-import { CAN_PLAN, formatNumber, type TransferStatus } from "@/lib/transferRules";
+import { CAN_PLAN, formatNumber, isLocked, type TransferStatus } from "@/lib/transferRules";
 import type { TransferSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -24,7 +24,7 @@ export default function TransfersPage() {
 
   const transfers = query.data.data;
   const filtered = statusFilter === "all" ? transfers : transfers.filter((t) => t.status === statusFilter);
-  const activeCount = transfers.filter((t) => ["IN_PROGRESS", "PAUSED"].includes(t.status)).length;
+  const activeCount = transfers.filter((t) => !isLocked(t.status)).length;
 
   const columns = [
     {
@@ -100,6 +100,7 @@ export default function TransfersPage() {
           </div>
         );
       },
+      className: "hidden sm:table-cell",
     },
     {
       key: "flowRate",

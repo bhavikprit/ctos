@@ -5,10 +5,12 @@ import type {
   Checklist,
   Communication,
   Parcel,
+  Pipeline,
   Product,
   Pump,
   ShipFigure,
   Tank,
+  Terminal,
   Transfer,
   TransferEvent,
   UllageReading,
@@ -21,12 +23,17 @@ import { DEMO_USERS } from "./users";
 
 export type DemoTank = Tank & { productIds: string[] };
 
+/** The terminal the demo's users work at. */
+export const HOME_TERMINAL_ID = "terminal-1";
+
 /** The demo's tables. */
 export interface DemoData {
   users: User[];
+  terminals: Terminal[];
   products: Product[];
   tanks: DemoTank[];
   berths: Berth[];
+  pipelines: Pipeline[];
   pumps: Pump[];
   valves: Valve[];
   vesselCalls: VesselCall[];
@@ -53,6 +60,17 @@ export function createSampleData(now: Date): DemoData {
   const [, terminalManager, operationsManager, planner, fieldOperator] = DEMO_USERS;
 
   // ─── Terminal ────────────────────────────────────────────────────────
+  const terminalId = HOME_TERMINAL_ID;
+  const terminals: Terminal[] = [
+    {
+      id: terminalId,
+      name: "Al Chem Terminal 1",
+      code: "ALC-T1",
+      location: "Industrial Zone A, Port Area",
+      description: "Primary chemical storage and distribution terminal",
+    },
+  ];
+
   const product = (
     name: string,
     code: string,
@@ -102,6 +120,7 @@ export function createSampleData(now: Date): DemoData {
     temperatureC,
     hlaM3: capacityM3 * 0.9,
     hhlaM3: capacityM3 * 0.95,
+    terminalId,
     productIds: productCodes.map((code) => `prod-${code.toLowerCase()}`),
   });
 
@@ -121,9 +140,15 @@ export function createSampleData(now: Date): DemoData {
   ];
 
   const berths: Berth[] = [
-    { id: "berth-1", name: "Berth 1 — Deep Water", code: "B1", maxDraft: 12, maxLOA: 200 },
-    { id: "berth-2", name: "Berth 2 — Chemical Jetty", code: "B2", maxDraft: 10, maxLOA: 180 },
-    { id: "berth-3", name: "Berth 3 — Barge Dock", code: "B3", maxDraft: 6, maxLOA: 100 },
+    { id: "berth-1", name: "Berth 1 — Deep Water", code: "B1", maxDraft: 12, maxLOA: 200, terminalId },
+    { id: "berth-2", name: "Berth 2 — Chemical Jetty", code: "B2", maxDraft: 10, maxLOA: 180, terminalId },
+    { id: "berth-3", name: "Berth 3 — Barge Dock", code: "B3", maxDraft: 6, maxLOA: 100, terminalId },
+  ];
+
+  const pipelines: Pipeline[] = [
+    { id: "PL-01", name: "Berth 1 to tank farm", code: "PL-01", diameterMm: 300, lengthM: 850, maxFlowRate: 500, terminalId },
+    { id: "PL-02", name: "Berth 2 to tank farm", code: "PL-02", diameterMm: 250, lengthM: 620, maxFlowRate: 400, terminalId },
+    { id: "PL-03", name: "Berth 3 to tank farm", code: "PL-03", diameterMm: 200, lengthM: 480, maxFlowRate: 300, terminalId },
   ];
 
   const pumps = ["P-001", "P-002", "P-003", "P-004"].map((code, index) => ({
@@ -132,6 +157,7 @@ export function createSampleData(now: Date): DemoData {
     code,
     status: index === 0 ? ("RUNNING" as const) : ("STOPPED" as const),
     maxFlowRate: 500,
+    terminalId,
   }));
 
   const openValves = ["V-B1-M", "V-P1-IN", "V-P1-OUT", "V-T101"];
@@ -143,6 +169,7 @@ export function createSampleData(now: Date): DemoData {
     name: `Valve ${code}`,
     code,
     state: openValves.includes(code) ? ("OPEN" as const) : ("CLOSED" as const),
+    terminalId,
   }));
 
   // ─── Ships and their cargo ───────────────────────────────────────────
@@ -517,9 +544,11 @@ export function createSampleData(now: Date): DemoData {
 
   return {
     users: DEMO_USERS,
+    terminals,
     products,
     tanks,
     berths,
+    pipelines,
     pumps,
     valves,
     vesselCalls,

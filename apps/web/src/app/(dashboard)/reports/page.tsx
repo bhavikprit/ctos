@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
+import { PreviewNotice } from "@/components/common";
 import {
   FileBarChart2,
   Download,
@@ -91,7 +91,7 @@ export default function ReportsPage() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-foreground">Reports</h1>
           <p className="text-sm text-muted-foreground mt-0.5">Generate and download operational reports</p>
@@ -110,6 +110,8 @@ export default function ReportsPage() {
           </select>
         </div>
       </div>
+
+      <PreviewNotice>Reports are not connected yet: these are examples, and the buttons do nothing.</PreviewNotice>
 
       {/* Category tabs */}
       <div className="flex items-center gap-2 flex-wrap">

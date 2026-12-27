@@ -40,6 +40,8 @@ export type Role =
   | "FIELD_OPERATOR"
   | "VIEWER";
 
+/** Changes the terminal itself: its tanks, berths, pipelines, pumps and valves. */
+export const CAN_MANAGE: Role[] = ["ADMIN", "TERMINAL_MANAGER"];
 export const CAN_PLAN: Role[] = ["ADMIN", "TERMINAL_MANAGER", "PLANNER"];
 export const CAN_SUPERVISE: Role[] = ["ADMIN", "TERMINAL_MANAGER", "OPERATIONS_MANAGER"];
 export const CAN_OPERATE: Role[] = [...CAN_SUPERVISE, "FIELD_OPERATOR"];
@@ -516,14 +518,18 @@ export const EXPANSION_PER_C: Record<string, number> = {
   AAC: 0.0011,
 };
 
-export type CertificateFigures =
+/** What a certificate states, or why it cannot be made yet. */
+export type CertificateResult =
   | { problem: string }
-  | { problem: null; grossVolumeM3: number; netVolume15C: number; temperatureC: number };
+  | {
+      problem: null;
+      figures: { grossVolumeM3: number; netVolume15C: number; density: number; temperatureC: number };
+    };
 
 export function certificateFigures(
   facts: TransferFacts,
-  product: { code: string; name: string } | null | undefined
-): CertificateFigures {
+  product: { code: string; name: string; density: number | null } | null | undefined
+): CertificateResult {
   if (facts.status !== "PENDING_CLOSURE" && facts.status !== "COMPLETED") {
     return { problem: "Submit the transfer for closure first, so the figures are final." };
   }
@@ -532,14 +538,18 @@ export function certificateFigures(
   const shore = shoreFigure(facts);
   if (!shore || shore.temperatureC === null) return { problem: "The closing reading has no temperature." };
   const expansion = product ? EXPANSION_PER_C[product.code] : undefined;
-  if (expansion === undefined) {
+  if (!product || expansion === undefined) {
     return { problem: `There is no 15°C correction factor for ${product?.name ?? "this product"} yet.` };
   }
+  if (product.density === null) return { problem: `The density of ${product.name} is missing.` };
   return {
     problem: null,
-    grossVolumeM3: shore.volumeM3,
-    netVolume15C: round(shore.volumeM3 * (1 - expansion * (shore.temperatureC - 15)), 2),
-    temperatureC: shore.temperatureC,
+    figures: {
+      grossVolumeM3: shore.volumeM3,
+      netVolume15C: round(shore.volumeM3 * (1 - expansion * (shore.temperatureC - 15)), 2),
+      density: product.density,
+      temperatureC: shore.temperatureC,
+    },
   };
 }
 

@@ -18,12 +18,12 @@ export interface Product {
   name: string;
   code: string;
   color: string;
-  density: number;
-  flashPoint: number;
-  maxTemp: number;
-  minTemp: number;
+  density: number | null;
+  flashPoint: number | null;
+  maxTemp: number | null;
+  minTemp: number | null;
   vocRegulated: boolean;
-  hazardClass: string;
+  hazardClass: string | null;
 }
 
 export interface Tank {
@@ -33,19 +33,31 @@ export interface Tank {
   capacityM3: number;
   currentLevelM3: number;
   status: "AVAILABLE" | "ALLOCATED" | "IN_USE" | "CLEANING" | "MAINTENANCE" | "OUT_OF_SERVICE";
-  tankType: string;
+  tankType: string | null;
   heated: boolean;
   temperatureC: number | null;
   hlaM3: number;
   hhlaM3: number;
+  terminalId: string;
 }
 
 export interface Berth {
   id: string;
   name: string;
   code: string;
-  maxDraft: number;
-  maxLOA: number;
+  maxDraft: number | null;
+  maxLOA: number | null;
+  terminalId: string;
+}
+
+export interface Pipeline {
+  id: string;
+  name: string;
+  code: string;
+  diameterMm: number;
+  lengthM: number;
+  maxFlowRate: number;
+  terminalId: string;
 }
 
 export interface Pump {
@@ -53,7 +65,8 @@ export interface Pump {
   name: string;
   code: string;
   status: "STOPPED" | "RUNNING" | "FAULT";
-  maxFlowRate: number;
+  maxFlowRate: number | null;
+  terminalId: string;
 }
 
 export interface Valve {
@@ -61,6 +74,15 @@ export interface Valve {
   name: string;
   code: string;
   state: "OPEN" | "CLOSED" | "LOCKED";
+  terminalId: string;
+}
+
+export interface Terminal {
+  id: string;
+  name: string;
+  code: string;
+  location: string | null;
+  description: string | null;
 }
 
 export interface VesselCall {
@@ -244,3 +266,15 @@ export type BerthSummary = Berth & {
 };
 
 export type ProductSummary = Product & { _count: { tankProducts: number } };
+
+export type TerminalSummary = Terminal & {
+  _count: { tanks: number; berths: number; pipelines: number; pumps: number; valves: number };
+};
+
+export type TerminalDetail = TerminalSummary & {
+  tanks: Tank[];
+  berths: Berth[];
+  pipelines: Pipeline[];
+  pumps: Pump[];
+  valves: Valve[];
+};

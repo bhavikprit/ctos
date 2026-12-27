@@ -37,6 +37,18 @@ export function useBerths() {
   return useQuery({ queryKey: ["berths"], queryFn: () => api.getBerths() });
 }
 
+export function useTerminals() {
+  return useQuery({ queryKey: ["terminals"], queryFn: () => api.getTerminals() });
+}
+
+export function useTerminal(id: string) {
+  return useQuery({ queryKey: ["terminals", id], queryFn: () => api.getTerminal(id) });
+}
+
+export function useUsers() {
+  return useQuery({ queryKey: ["users"], queryFn: () => api.getUsers() });
+}
+
 export function useActivity(limit: number) {
   return useQuery({ queryKey: ["activity", limit], queryFn: () => api.getActivityLog({ limit: String(limit) }) });
 }

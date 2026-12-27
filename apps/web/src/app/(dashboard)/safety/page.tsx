@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { PreviewNotice } from "@/components/common";
 import {
   Shield,
   FileText,
@@ -32,13 +33,14 @@ const SAMPLE_SDS: SDSEntry[] = [
   { id: "1", product: "Methanol", code: "MEOH", version: "4.2", lastUpdated: "2025-11-15", hazards: ["Flammable", "Toxic", "Health Hazard"], ghs: ["GHS02", "GHS06", "GHS08"], emergencyContact: "+1-800-424-9300" },
   { id: "2", product: "Ethanol", code: "ETOH", version: "3.8", lastUpdated: "2025-10-01", hazards: ["Flammable", "Irritant"], ghs: ["GHS02", "GHS07"], emergencyContact: "+1-800-424-9300" },
   { id: "3", product: "Toluene", code: "TOL", version: "5.0", lastUpdated: "2025-12-01", hazards: ["Flammable", "Irritant", "Health Hazard"], ghs: ["GHS02", "GHS07", "GHS08"], emergencyContact: "+1-800-424-9300" },
-  { id: "4", product: "Benzene", code: "BEN", version: "6.1", lastUpdated: "2026-01-20", hazards: ["Flammable", "Carcinogenic", "Toxic"], ghs: ["GHS02", "GHS06", "GHS08"], emergencyContact: "+1-800-424-9300" },
-  { id: "5", product: "Acetone", code: "ACE", version: "4.0", lastUpdated: "2025-09-10", hazards: ["Flammable", "Irritant"], ghs: ["GHS02", "GHS07"], emergencyContact: "+1-800-424-9300" },
+  { id: "4", product: "Benzene", code: "BNZ", version: "6.1", lastUpdated: "2026-01-20", hazards: ["Flammable", "Carcinogenic", "Toxic"], ghs: ["GHS02", "GHS06", "GHS08"], emergencyContact: "+1-800-424-9300" },
+  { id: "5", product: "Acetic Acid", code: "AAC", version: "4.0", lastUpdated: "2025-09-10", hazards: ["Flammable", "Corrosive"], ghs: ["GHS02", "GHS05"], emergencyContact: "+1-800-424-9300" },
   { id: "6", product: "Xylene", code: "XYL", version: "3.5", lastUpdated: "2025-08-20", hazards: ["Flammable", "Irritant", "Health Hazard"], ghs: ["GHS02", "GHS07", "GHS08"], emergencyContact: "+1-800-424-9300" },
 ];
 
 const GHS_LABELS: Record<string, { label: string; color: string; icon: any }> = {
   GHS02: { label: "Flammable", color: "text-red-600 bg-red-50", icon: Flame },
+  GHS05: { label: "Corrosive", color: "text-orange-600 bg-orange-50", icon: Droplets },
   GHS06: { label: "Toxic", color: "text-purple-600 bg-purple-50", icon: Skull },
   GHS07: { label: "Irritant", color: "text-amber-600 bg-amber-50", icon: AlertTriangle },
   GHS08: { label: "Health Hazard", color: "text-blue-600 bg-blue-50", icon: Shield },
@@ -59,10 +61,14 @@ export default function SafetyPage() {
         <div>
           <h1 className="text-2xl font-bold text-foreground">Safety Data Sheets</h1>
           <p className="text-sm text-muted-foreground mt-0.5">
-            {SAMPLE_SDS.length} SDS documents · IMDG/GHS compliant
+            {SAMPLE_SDS.length} products
           </p>
         </div>
       </div>
+
+      <PreviewNotice>
+        These entries are examples, not real safety data sheets. The documents are not connected yet.
+      </PreviewNotice>
 
       {/* Emergency contacts banner */}
       <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-center justify-between">
@@ -100,7 +106,7 @@ export default function SafetyPage() {
               {/* Header row */}
               <button
                 onClick={() => setExpandedId(isExpanded ? null : sds.id)}
-                className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-muted/20 transition-colors"
+                className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-muted/20 transition-colors"
               >
                 <div className="flex items-center gap-4">
                   <div className="w-10 h-10 rounded-lg bg-orange-50 flex items-center justify-center">
@@ -122,7 +128,7 @@ export default function SafetyPage() {
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-1">
+                  <div className="hidden sm:flex items-center gap-1">
                     {sds.ghs.map((code) => {
                       const ghsConfig = GHS_LABELS[code];
                       if (!ghsConfig) return null;
@@ -171,7 +177,7 @@ export default function SafetyPage() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                     <div className="p-3 bg-muted/30 rounded-lg text-center">
                       <p className="text-xs text-muted-foreground">Section 2</p>
                       <p className="text-xs font-medium">Hazard ID</p>

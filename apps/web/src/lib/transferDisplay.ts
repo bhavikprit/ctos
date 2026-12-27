@@ -1,4 +1,4 @@
-import { factsFrom, shoreFigure, type TransferFacts } from "@/lib/transferRules";
+import { factsFrom, formatNumber, shoreFigure, type TransferFacts } from "@/lib/transferRules";
 import type { TransferDetail, TransferSummary } from "@/lib/types";
 
 export const TRANSFER_TYPES: Record<string, string> = {
@@ -27,6 +27,10 @@ export function progressPct(transfer: Pick<TransferSummary, "actualVolume" | "pl
 export function formatDateTime(value: string | null | undefined): string {
   if (!value) return "—";
   return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+export function withUnit(value: number | null, unit: string): string {
+  return value === null ? "—" : `${formatNumber(value)}${unit}`;
 }
 
 /** What each side measured, named for the direction the product moves in. */
